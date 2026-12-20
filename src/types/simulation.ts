@@ -41,8 +41,31 @@ export interface FinancialSnapshot {
 
 export interface AIReport {
   final_score?: number;
+  profit_loss?: number;
+  survival_days?: number;
+  feedback?: string;
+  strengths?: string[];
+  weaknesses?: string[];
   grade?: string;
+  archetype?: string;
+  badges?: string[];
+  metrics?: Record<string, unknown>;
+  storyline?: Record<string, unknown>[];
+  decisions?: Record<string, unknown>[];
+  generated_at?: string;
   summary?: string;
+  [key: string]: unknown;
+}
+
+export interface AIScorecard {
+  report_markdown?: string;
+  grade?: string;
+  archetype?: string;
+  cash_change_pct?: number;
+  bankrupt?: boolean;
+  total_days?: number;
+  engine?: 'AI' | 'FALLBACK' | string;
+  fallback_reason?: string | null;
   [key: string]: unknown;
 }
 
@@ -147,7 +170,7 @@ export interface ReportResponse {
   state: SimulationState;
   summary: SimulationSummary;
   report: AIReport;
-  ai_scorecard: Record<string, unknown>;
+  ai_scorecard: AIScorecard;
 }
 
 export type SavedSimulationStatus = 'DEVAM' | 'KAZANDI' | 'IFLAS' | 'BITTI';

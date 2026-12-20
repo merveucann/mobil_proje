@@ -87,7 +87,7 @@ export function SimulationProvider({ children }: { children: React.ReactNode }) 
     (decisions: DayDecisions) =>
       run(async () => {
         if (!state) throw new Error('Önce bir oyun başlatın.');
-        const res = await runNextDay({ state, ...decisions, allow_overdraft: true });
+        const res = await runNextDay({ state, ...decisions, allow_overdraft: false });
         setState(res.state);
         setSummary(res.summary);
         setLastDay(res);

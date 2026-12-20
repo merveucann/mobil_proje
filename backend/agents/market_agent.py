@@ -20,9 +20,9 @@ Kullanım:
     # FastAPI için motor bilgisiyle birlikte:
     condition, meta = agent.generate_with_meta(
         step=1,
-        category="Kahve Kavurma Atölyesi",
+        category="Doğal Ev Kokusu ve Bakım",
         previous_events=["Enerji Zammı"],
-        available_products=["Kahve Kavurma Atölyesi"],
+        available_products=["Soya Mum", "Hediye Sabun Seti", "Oda Kokusu Difüzörü"],
         context={"cash": 45000, "avg_satisfaction": 7.2},
     )
 """
@@ -50,17 +50,17 @@ from core.models import MarketCondition
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Sabitler (Orijinal Değerler Korundu)
+# Sabitler (Yeni Doğal Ürün Atölyesi Teması)
 # ---------------------------------------------------------------------------
 
-PRODUCT_SERAMIK = "Seramik ve Porselen Atölyesi"
-PRODUCT_MUM = "Doğal Mum ve Esans Üretimi"
-PRODUCT_KAHVE = "Kahve Kavurma Atölyesi"
-ALL_PRODUCTS = [PRODUCT_SERAMIK, PRODUCT_MUM, PRODUCT_KAHVE]
+PRODUCT_SOYA_MUM = "Soya Mum"
+PRODUCT_SABUN = "Hediye Sabun Seti"
+PRODUCT_DIFUZOR = "Oda Kokusu Difüzörü"
+ALL_PRODUCTS = [PRODUCT_SOYA_MUM, PRODUCT_SABUN, PRODUCT_DIFUZOR]
 
 LLM_MODEL: str = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
-LLM_MAX_TOKENS: int = 800
-LLM_TIMEOUT_SECONDS: float = 15.0
+LLM_MAX_TOKENS: int = 1600
+LLM_TIMEOUT_SECONDS: float = 25.0
 LLM_MAX_ATTEMPTS: int = 2
 LLM_RETRY_DELAY_SECONDS: float = 0.8
 
@@ -85,54 +85,54 @@ SCENARIO_POOL: List[ScenarioTemplate] = [
         event_name="Enerji Zammı",
         description=(
             "Elektrik ve doğalgaz fiyatları %{pct} oranında arttı. "
-            "Seramik fırınlama ve kahve kavurma maliyetleri yükseldi."
+            "Soya wax eritme ve doğal sabun kürleme atölye maliyetleri yükseldi."
         ),
         risk_score_range=(5.0, 8.5),
         impact_range=(0.55, 0.80),
-        affected_products=[PRODUCT_SERAMIK, PRODUCT_KAHVE],
+        affected_products=[PRODUCT_SOYA_MUM, PRODUCT_SABUN],
         is_crisis=True,
-        cost_note="Seramik ve Kahve üretim maliyeti bu tur için +%{pct} arttı.",
+        cost_note="Soya Mum ve Hediye Sabun Seti üretim maliyeti bu tur için +%{pct} arttı.",
     ),
     ScenarioTemplate(
-        event_name="İklim Krizi & Rekolte Düşüşü",
+        event_name="İthal Esans ve Şişe Krizi",
         description=(
-            "Kahve üreten ülkelerdeki kuraklık nedeniyle rekolte düştü. "
-            "Nitelikli kahve çekirdeği tedariki aksamaya başladı."
+            "İthal esansiyel yağ ve cam şişe tedarikinde gecikmeler yaşanıyor. "
+            "Oda kokusu difüzörü üretimi ve tedariki aksamaya başladı."
         ),
         risk_score_range=(6.0, 9.0),
         impact_range=(0.45, 0.70),
-        affected_products=[PRODUCT_KAHVE],
+        affected_products=[PRODUCT_DIFUZOR],
         is_crisis=True,
-        cost_note="Kahve hammadde maliyeti bu tur için +%{pct} arttı.",
+        cost_note="Oda Kokusu Difüzörü esans ve şişe maliyeti bu tur için +%{pct} arttı.",
     ),
     ScenarioTemplate(
         event_name="Lojistik Aksaması",
         description=(
             "Liman grevleri ve karayolu tıkanıklığı nedeniyle teslimat süreleri uzadı. "
-            "Kırılgan ürünlerde hasar oranı yükseldi."
+            "Cam kavanozlu mum ve difüzör kargolarında hasar oranı yükseldi."
         ),
         risk_score_range=(4.0, 7.5),
         impact_range=(0.60, 0.85),
-        affected_products=[PRODUCT_SERAMIK, PRODUCT_MUM],
+        affected_products=[PRODUCT_SOYA_MUM, PRODUCT_DIFUZOR],
         is_crisis=True,
-        cost_note="Kargo ve iade maliyetleri bu tur için +%{pct} arttı.",
+        cost_note="Kargo ve kırılma/iade maliyetleri bu tur için +%{pct} arttı.",
     ),
     ScenarioTemplate(
         event_name="Hammadde Fiyat Şoku",
         description=(
-            "Soya fasulyesi ve esansiyel yağ tedarikçileri fiyatları artırdı. "
-            "Doğal mum üreticileri maliyet baskısıyla karşı karşıya."
+            "Soya wax, doğal yağ ve gliserin tedarikçileri fiyatları artırdı. "
+            "El yapımı mum ve sabun üreticileri maliyet baskısıyla karşı karşıya."
         ),
         risk_score_range=(5.5, 8.0),
         impact_range=(0.50, 0.75),
-        affected_products=[PRODUCT_MUM],
+        affected_products=[PRODUCT_SOYA_MUM, PRODUCT_SABUN],
         is_crisis=True,
-        cost_note="Soya mumu hammadde maliyeti bu tur için +%{pct} arttı.",
+        cost_note="Soya wax ve sabun hammaddesi maliyeti bu tur için +%{pct} arttı.",
     ),
     ScenarioTemplate(
         event_name="Rekabet Baskısı",
         description=(
-            "Büyük e-ticaret platformları benzer ürünleri indirimle satışa çıkardı. "
+            "Büyük e-ticaret platformları benzer ev kokusu ve bakım ürünlerini indirimle satışa çıkardı. "
             "Tüm ürün gruplarında fiyat rekabeti kızıştı."
         ),
         risk_score_range=(3.5, 6.5),
@@ -144,7 +144,7 @@ SCENARIO_POOL: List[ScenarioTemplate] = [
         event_name="Sürdürülebilirlik Akımı",
         description=(
             "Sosyal medyada 'Sıfır Atık Yaşam' trendi viral oldu. "
-            "El yapımı, doğal ve organik ürünlere talep fırladı."
+            "El yapımı, doğal ve katkısız ev bakım ürünlerine talep fırladı."
         ),
         risk_score_range=(0.5, 2.5),
         impact_range=(1.30, 1.80),
@@ -152,32 +152,32 @@ SCENARIO_POOL: List[ScenarioTemplate] = [
         is_crisis=False,
     ),
     ScenarioTemplate(
-        event_name="Ev Dekorasyonu & Keyif Sezonu",
+        event_name="Ev Dekorasyonu ve Hediye Sezonu",
         description=(
-            "Ev dekorasyonu ve keyif alışverişi arttı. "
-            "Seramik ürünler ve el yapımı mumlar hediye sezonunda revaçta."
+            "Ev dekorasyonu ve özel gün hediye alışverişi arttı. "
+            "Soya mumlar ve hediye sabun setleri vitrinlerde revaçta."
         ),
         risk_score_range=(0.5, 3.0),
         impact_range=(1.20, 1.60),
-        affected_products=[PRODUCT_SERAMIK, PRODUCT_MUM],
+        affected_products=[PRODUCT_SOYA_MUM, PRODUCT_SABUN],
         is_crisis=False,
     ),
     ScenarioTemplate(
-        event_name="Gurme & Wellness Trendi",
+        event_name="Aromaterapi ve Wellness Trendi",
         description=(
-            "Aromaterapi mumları ve gurme kahve satışları artış gösterdi. "
-            "Zanaatkar ürün kategorilerinde yoğun talep var."
+            "Aromaterapi mumları ve oda kokusu difüzörü satışları artış gösterdi. "
+            "Doğal ev kokusu kategorisinde yoğun talep var."
         ),
         risk_score_range=(0.5, 2.0),
         impact_range=(1.40, 2.00),
-        affected_products=[PRODUCT_MUM, PRODUCT_KAHVE],
+        affected_products=[PRODUCT_SOYA_MUM, PRODUCT_DIFUZOR],
         is_crisis=False,
     ),
     ScenarioTemplate(
         event_name="Mevsimsel Durgunluk",
         description=(
             "Genel tüketici harcamaları yavaşladı. "
-            "Tüketici talepleri pazar genelinde geri çekildi."
+            "Ev kokusu ve hediyelik ürün talebi pazar genelinde geri çekildi."
         ),
         risk_score_range=(2.0, 4.5),
         impact_range=(0.75, 0.95),
@@ -233,7 +233,7 @@ def _sanitize_affected_products(
             if canonical not in matched:
                 matched.append(canonical)
             continue
-        # Kısmi eşleşme (ör. "Kahve" -> "Kahve Kavurma Atölyesi")
+        # Kısmi eşleşme (ör. "Sabun" -> "Hediye Sabun Seti")
         for v_key, v_name in valid_lookup.items():
             if (key and (key in v_key or v_key in key)) and v_name not in matched:
                 matched.append(v_name)
@@ -343,20 +343,20 @@ def _build_market_prompt(
     )
     is_crisis_str = "true" if is_crisis else "false"
 
-    return f"""Sen bir B2B e-ticaret stres testi simülasyonunun Pazar Ajanısın.
+    return f"""Sen küçük bir doğal ürün atölyesinin (ev kokusu ve bakım) e-ticaret stres testi simülasyonundaki Pazar Ajanısın.
 Görevin: Gün {step} için son derece yaratıcı, gerçekçi ve benzersiz bir {event_type} senaryosu üretmek.
 
 ## 🇹🇷 TÜRKİYE PAZAR BAĞLAMI (Çok önemli!)
 - Tüm senaryolar Türkiye ekonomisinden ve Türkiye pazarından beslenmeli
 - Gerçek Türkiye gerçeklikleri kullan: TÜİK enflasyon verileri, TCMB kararları,
-  Türk e-ticaret platformları (Trendyol, Getir, Hepsiburada), İstanbul/İzmir/Ankara lojistiği,
-  Türkiye'nin yerel tatilleri ve bayramları (Ramazan, Kurban Bayramı, Cumhuriyet Bayramı vb.),
-  Türkiye'nin tedarik zincirleri (Mersin limanı, TEM otoyolu, Haydarpaşa vb.)
-- Metinler tamamen Türkçe yazılmalı, İngilizce kelime veya kavram kullanılmamalı
-- Uluslararası referanslar yalnızca Türkiye'yi etkileyen küresel olaylar bağlamında (örn: ithalat fiyatları)
+  Türk e-ticaret platformları (Trendyol, Hepsiburada, N11), İstanbul/İzmir/Ankara lojistiği,
+  Türkiye'nin yerel tatilleri ve bayramları (Ramazan, Kurban Bayramı, Anneler Günü, Yılbaşı vb.),
+  Türkiye'nin tedarik zincirleri (Mersin limanı, gümrük süreçleri, cam ambalaj ve esans ithalatı vb.)
+- Metinler tamamen Türkçe yazılmalı; senaryoyu ev kokusu, soya mum, el yapımı sabun ve oda kokusu difüzörü sektörüne odaklı tut
+- Uluslararası referanslar yalnızca Türkiye'yi etkileyen küresel olaylar bağlamında (örn: esans ithalat fiyatları)
 
 ## Simülasyon Bağlamı
-- Kategori        : {category or "Genel E-Ticaret"}
+- Kategori        : {category or "Doğal Ev Kokusu ve Bakım Atölyesi"}
 - Ürün Listesi    : {products_text}
 - Mevcut Gün      : {step}
 - Kasa Bakiyesi   : {cash:,.0f} TL
@@ -371,10 +371,10 @@ Aşağıdaki olaylar zaten gerçekleşti. Bu olayların AYNISINI veya ÇOK BENZE
 1. Bu turda mutlaka bir {event_type} üretmelisin.
 2. impact_multiplier: {multiplier_rule}
 3. risk_score: 0.0-10.0 arası float (Krizlerde 5.0 - 9.5, Fırsatlarda 0.5 - 3.0 aralığında olsun).
-4. description: 2-3 cümle, Türkçe, sürükleyici, gerçekçi ve Türkiye sektörüne uygun olmalıdır.
+4. description: 2-3 cümle, Türkçe, sürükleyici, gerçekçi ve doğal ev kokusu/bakım sektörüne uygun olmalıdır.
 5. affected_products: Yalnızca yukarıdaki Ürün Listesi'nden seçilmiş birebir aynı adları kullan.
 6. Yukarıdaki yasaklı listedeki olaylardan tamamen farklı, yeni bir kriz/fırsat mekaniği bul:
-   Örnek fırsat: 10.11 Trendyol kampanyası, Ramazan alışveriş artışı, yerel ihracat siparişi.
+   Örnek fırsat: Anneler Günü hediye seti yoğunluğu, Trendyol kampanyası, kurumsal yılbaşı siparişi.
 
 ## Zorunlu JSON Çıktısı
 Sadece aşağıdaki JSON'u döndür, başka hiçbir şey yazma:
@@ -425,11 +425,12 @@ def _call_llm_for_market(
                     {
                         "role": "system",
                         "content": (
-                            "Sen yaratıcı, özgün ve kendini tekrar etmeyen bir B2B stres testi "
-                            "simülasyonu oyun yöneticisisin. Tüm senaryolar Türkiye ekonomisi ve "
-                            "Türk iş dünyası bağlamında geçer. TCMB, Trendyol, Hepsiburada, yerel "
-                            "tedarik zincirleri ve Türk bayramları gibi gerçek Türkiye referanslarını "
-                            "kullan. Yalnızca Türkçe metin ve geçerli JSON döndür."
+                            "Sen yaratıcı, özgün ve kendini tekrar etmeyen bir doğal ev kokusu ve "
+                            "bakım atölyesi e-ticaret stres testi simülasyonu oyun yöneticisisin. "
+                            "Tüm senaryolar Türkiye ekonomisi ve Türk iş dünyası bağlamında geçer. "
+                            "TCMB, Trendyol, Hepsiburada, yerel tedarik zincirleri ve özel hediye "
+                            "dönemleri gibi gerçek Türkiye referanslarını kullan. Yalnızca Türkçe "
+                            "metin ve geçerli JSON döndür."
                         ),
                     },
                     {"role": "user", "content": prompt},

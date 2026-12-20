@@ -51,18 +51,18 @@ logger = logging.getLogger(__name__)
 # Sabitler (Orijinal Değerler Korundu)
 # ---------------------------------------------------------------------------
 
-FIXED_COST_PER_STEP: float = 300.0
-HOLDING_COST_RATE: float = 0.005
+FIXED_COST_PER_STEP: float = 3_500.0
+HOLDING_COST_RATE: float = 0.01
 CRITICAL_CASH_THRESHOLD: float = 500.0
 WARNING_CASH_THRESHOLD: float = 2_000.0
 RISK_HIGH: float = 75.0
 RISK_MEDIUM: float = 40.0
 
 LLM_MODEL: str = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
-LLM_TURN_MAX_TOKENS: int = 250
-LLM_SCORECARD_MAX_TOKENS: int = 2000
-LLM_TURN_TIMEOUT_SECONDS: float = 15.0
-LLM_SCORECARD_TIMEOUT_SECONDS: float = 25.0
+LLM_TURN_MAX_TOKENS: int = 1200
+LLM_SCORECARD_MAX_TOKENS: int = 3500
+LLM_TURN_TIMEOUT_SECONDS: float = 25.0
+LLM_SCORECARD_TIMEOUT_SECONDS: float = 40.0
 LLM_MAX_ATTEMPTS: int = 2
 LLM_RETRY_DELAY_SECONDS: float = 0.8
 

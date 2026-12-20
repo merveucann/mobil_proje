@@ -44,14 +44,19 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 PRICE_SENSITIVITY_THRESHOLD: float = 0.15
-BASE_PURCHASE_RATE: float = 0.30
+DAILY_BASE_DEMAND: Dict[str, int] = {
+    "Soya Mum": 12,
+    "Hediye Sabun Seti": 16,
+    "Oda Kokusu Difüzörü": 8,
+}
+DEFAULT_BASE_DEMAND: int = 10
 AD_BOOST_FACTOR: float = 0.08
 MIN_DEMAND_MULTIPLIER: float = 0.05
 MAX_DEMAND_MULTIPLIER: float = 2.50
 
 LLM_MODEL: str = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
-LLM_MAX_TOKENS: int = 800
-LLM_TIMEOUT_SECONDS: float = 15.0
+LLM_MAX_TOKENS: int = 1200
+LLM_TIMEOUT_SECONDS: float = 20.0
 LLM_MAX_ATTEMPTS: int = 2
 LLM_RETRY_DELAY_SECONDS: float = 0.8
 
@@ -90,7 +95,7 @@ def calculate_demand(
     if product.stock_count == 0:
         return 0, 0.0, {"reason": "stok_yok", "product": product.name}
 
-    base_demand = product.stock_count * BASE_PURCHASE_RATE
+    base_demand = DAILY_BASE_DEMAND.get(product.name, DEFAULT_BASE_DEMAND)
 
     is_affected = (
         not market_condition.affected_products

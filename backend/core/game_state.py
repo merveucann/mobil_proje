@@ -29,14 +29,16 @@ from core.models import ProductState, SimulationState
 # ---------------------------------------------------------------------------
 
 DEFAULT_PRODUCTS: List[Dict[str, Any]] = [
-    {"name": "Seramik ve Porselen Atölyesi", "price": 300.0, "stock_count": 200, "cost_ratio": 0.55},
-    {"name": "Doğal Mum ve Esans Üretimi",   "price": 250.0, "stock_count": 300, "cost_ratio": 0.50},
-    {"name": "Kahve Kavurma Atölyesi",       "price": 400.0, "stock_count": 150, "cost_ratio": 0.62},
+    {"name": "Soya Mum",            "price": 300.0, "stock_count": 60, "cost_ratio": 0.55},
+    {"name": "Hediye Sabun Seti",   "price": 250.0, "stock_count": 80, "cost_ratio": 0.50},
+    {"name": "Oda Kokusu Difüzörü", "price": 400.0, "stock_count": 40, "cost_ratio": 0.62},
 ]
 
 BANKRUPTCY_THRESHOLD: float = 0.0
-WIN_TARGET_MULTIPLIER: float = 100.0
+WIN_TARGET_MULTIPLIER: float = 3.0  
 MAX_STEPS: int = 30
+
+
 
 
 # ---------------------------------------------------------------------------
@@ -90,12 +92,20 @@ def init_state(
         raise ValueError("max_steps en az 1 olmalıdır.")
     steps = int(max_steps)
 
-    raw_list = list(products) if products else DEFAULT_PRODUCTS
+    if products:
+        raw_list = list(products)
+    else:
+        scale = max(0.0, budget / 100_000.0)
+        raw_list = [
+            {**p, "stock_count": int(round(p["stock_count"] * scale))}
+            for p in DEFAULT_PRODUCTS
+        ]
+
     parsed_products: List[ProductState] = [
         p.model_copy(deep=True) if isinstance(p, ProductState) else ProductState(**p)
         for p in raw_list
     ]
-
+    
     state = SimulationState(
         step=0,
         max_steps=steps,
@@ -360,3 +370,12 @@ if __name__ == "__main__":
     print(f"   - API Özeti: {get_api_summary(test_state)}")
 
     print("\n[OK] GameState modülü hatasız çalışıyor.\n")
+    
+    
+    print("\n[ACTION] 50 adet Soya Mum stok alınıyor...")
+    test_state = process_action(
+        test_state,
+        stock_purchases={"Soya Mum": 50},
+        allow_overdraft=False,
+    )
+    print(f"   - Yeni Soya Mum Stoku: {test_state.products[0].stock_count}")
