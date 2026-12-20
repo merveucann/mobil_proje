@@ -1,98 +1,286 @@
-import * as Device from 'expo-device';
-import { Platform, StyleSheet } from 'react-native';
+// src/app/index.tsx — Oyunlar ekranı: yeni oyun, kayıt listesi (CRUD), API ayarları
+import { useFocusEffect, useRouter } from 'expo-router';
+import { useCallback, useState } from 'react';
+import {
+  ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet,
+  Text, TextInput, useColorScheme, View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { AnimatedIcon } from '@/components/animated-icon';
-import { HintRow } from '@/components/hint-row';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { WebBadge } from '@/components/web-badge';
-import { BottomTabInset, MaxContentWidth, Spacing } from '@/constants/theme';
+import { Colors } from '@/constants/theme';
+import { useSimulation } from '@/context/simulation-context';
+import {
+  createSimulation, deleteSimulation, getSetting, listSimulations,
+  setSetting, updateSimulationMeta,
+} from '@/db/database';
+import {
+  API_URL_SETTING_KEY, checkHealth, getDefaultApiUrl, normalizeBaseUrl,
+} from '@/services/api';
+import type { SavedSimulation } from '@/types/simulation';
+import { formatDateTime, formatSignedTL, formatTL, statusLabel } from '@/utils/format';
 
-function getDevMenuHint() {
-  if (Platform.OS === 'web') {
-    return <ThemedText type="small">use browser devtools</ThemedText>;
-  }
-  if (Device.isDevice) {
-    return (
-      <ThemedText type="small">
-        shake device or press <ThemedText type="code">m</ThemedText> in terminal
-      </ThemedText>
-    );
-  }
-  const shortcut = Platform.OS === 'android' ? 'cmd+m (or ctrl+m)' : 'cmd+d';
-  return (
-    <ThemedText type="small">
-      press <ThemedText type="code">{shortcut}</ThemedText>
-    </ThemedText>
+const ACCENT = '#208AEF';
+
+export default function GamesScreen() {
+  const scheme = useColorScheme();
+  const c = Colors[scheme === 'dark' ? 'dark' : 'light'];
+  const router = useRouter();
+  const sim = useSimulation();
+
+  const [items, setItems] = useState<SavedSimulation[]>([]);
+  const [dbError, setDbError] = useState<string | null>(null);
+
+  // Yeni oyun formu
+  const [title, setTitle] = useState('');
+  const [days, setDays] = useState('7');
+  const [budget, setBudget] = useState('100000');
+
+  // Silme onayı (Alert web'de çalışmadığı için iki dokunuşlu onay)
+  const [confirmId, setConfirmId] = useState<number | null>(null);
+
+  // Düzenleme modalı
+  const [editing, setEditing] = useState<SavedSimulation | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editNote, setEditNote] = useState('');
+
+  // Ayarlar modalı
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [apiUrl, setApiUrl] = useState('');
+  const [healthMsg, setHealthMsg] = useState<string | null>(null);
+
+  const errText = (e: unknown) => (e instanceof Error ? e.message : 'Bilinmeyen hata');
+
+  // READ: ekran her odaklandığında listeyi yeniler
+  const refresh = useCallback(async () => {
+    try {
+      setItems(await listSimulations());
+      setDbError(null);
+    } catch (e) {
+      setDbError(errText(e));
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      refresh();
+    }, [refresh]),
   );
-}
 
-export default function HomeScreen() {
+  // CREATE: backend'den yeni oyun al, SQLite'a kaydet, Kriz ekranına geç
+  const handleStart = async () => {
+    const st = await sim.start({
+      starting_budget: Number(budget) || 100000,
+      max_steps: Math.max(1, Math.round(Number(days) || 7)),
+      category: 'E-Ticaret',
+    });
+    if (!st) return;
+    try {
+      const id = await createSimulation({ title, category: 'E-Ticaret', state: st });
+      sim.setActiveId(id);
+      setTitle('');
+      await refresh();
+    } catch (e) {
+      setDbError(errText(e));
+    }
+    router.navigate('/play');
+  };
+
+  // Kayıtlı oyunu geri yükle
+  const openGame = (g: SavedSimulation) => {
+    sim.restore(g.id, g.state, g.report);
+    router.navigate('/play');
+  };
+
+  // DELETE
+  const handleDelete = async (id: number) => {
+    if (confirmId !== id) {
+      setConfirmId(id);
+      return;
+    }
+    try {
+      await deleteSimulation(id);
+      if (sim.activeId === id) sim.reset();
+      setConfirmId(null);
+      await refresh();
+    } catch (e) {
+      setDbError(errText(e));
+    }
+  };
+
+  // UPDATE (başlık/not)
+  const openEdit = (g: SavedSimulation) => {
+    setEditing(g);
+    setEditTitle(g.title);
+    setEditNote(g.note);
+  };
+  const saveEdit = async () => {
+    if (!editing) return;
+    try {
+      await updateSimulationMeta(editing.id, { title: editTitle, note: editNote });
+      setEditing(null);
+      await refresh();
+    } catch (e) {
+      setDbError(errText(e));
+    }
+  };
+
+  // Ayarlar: API adresi
+  const openSettings = async () => {
+    setHealthMsg(null);
+    let saved: string | null = null;
+    try {
+      saved = await getSetting(API_URL_SETTING_KEY);
+    } catch {
+      // SQLite hazır değilse varsayılana düş
+    }
+    setApiUrl(saved ?? getDefaultApiUrl());
+    setSettingsOpen(true);
+  };
+  const saveSettings = async () => {
+    try {
+      await setSetting(API_URL_SETTING_KEY, normalizeBaseUrl(apiUrl));
+      setSettingsOpen(false);
+    } catch (e) {
+      setHealthMsg(errText(e));
+    }
+  };
+  const testHealth = async () => {
+    setHealthMsg('Test ediliyor...');
+    try {
+      const r = await checkHealth(normalizeBaseUrl(apiUrl));
+      setHealthMsg(`✅ Bağlandı: ${r.service} (${r.status})`);
+    } catch (e) {
+      setHealthMsg(`❌ ${errText(e)}`);
+    }
+  };
+
+  const input = [styles.input, { color: c.text, backgroundColor: c.backgroundElement }];
+
   return (
-    <ThemedView style={styles.container}>
-      <SafeAreaView style={styles.safeArea}>
-        <ThemedView style={styles.heroSection}>
-          <AnimatedIcon />
-          <ThemedText type="title" style={styles.title}>
-            Welcome to&nbsp;Expo
-          </ThemedText>
-        </ThemedView>
+    <SafeAreaView style={{ flex: 1, backgroundColor: c.background }}>
+      <ScrollView contentContainerStyle={styles.container}>
+        <View style={styles.header}>
+          <Text style={[styles.h1, { color: c.text }]}>StressCore</Text>
+          <Pressable onPress={openSettings} style={[styles.btnSmall, { backgroundColor: c.backgroundElement }]}>
+            <Text style={{ color: c.text }}>⚙ Ayarlar</Text>
+          </Pressable>
+        </View>
 
-        <ThemedText type="code" style={styles.code}>
-          get started
-        </ThemedText>
+        {/* Yeni oyun */}
+        <View style={[styles.card, { backgroundColor: c.backgroundElement }]}>
+          <Text style={[styles.h2, { color: c.text }]}>Yeni Simülasyon</Text>
+          <TextInput placeholder="Başlık (boş bırakılabilir)" placeholderTextColor="#888"
+            value={title} onChangeText={setTitle} style={input} />
+          <View style={styles.row}>
+            <TextInput placeholder="Gün" placeholderTextColor="#888" keyboardType="numeric"
+              value={days} onChangeText={setDays} style={[input, { flex: 1 }]} />
+            <TextInput placeholder="Bütçe (₺)" placeholderTextColor="#888" keyboardType="numeric"
+              value={budget} onChangeText={setBudget} style={[input, { flex: 2 }]} />
+          </View>
+          <Pressable onPress={handleStart} disabled={sim.loading}
+            style={[styles.btn, { backgroundColor: ACCENT, opacity: sim.loading ? 0.6 : 1 }]}>
+            {sim.loading ? <ActivityIndicator color="#fff" /> : <Text style={styles.btnText}>Başlat</Text>}
+          </Pressable>
+          {sim.error ? <Text style={styles.error}>{sim.error}</Text> : null}
+        </View>
 
-        <ThemedView type="backgroundElement" style={styles.stepContainer}>
-          <HintRow
-            title="Try editing"
-            hint={<ThemedText type="code">src/app/index.tsx</ThemedText>}
-          />
-          <HintRow title="Dev tools" hint={getDevMenuHint()} />
-          <HintRow
-            title="Fresh start"
-            hint={<ThemedText type="code">npm run reset-project</ThemedText>}
-          />
-        </ThemedView>
+        {dbError ? <Text style={styles.error}>Veritabanı: {dbError}</Text> : null}
 
-        {Platform.OS === 'web' && <WebBadge />}
-      </SafeAreaView>
-    </ThemedView>
+        {/* Kayıt listesi */}
+        <Text style={[styles.h2, { color: c.text }]}>Kayıtlı Oyunlar ({items.length})</Text>
+        {items.length === 0 ? (
+          <Text style={{ color: '#888' }}>Henüz kayıt yok. Yukarıdan bir simülasyon başlat.</Text>
+        ) : null}
+
+        {items.map((g) => (
+          <View key={g.id} style={[styles.card, { backgroundColor: c.backgroundElement }]}>
+            <Text style={[styles.h3, { color: c.text }]}>{g.title}</Text>
+            <Text style={{ color: '#888' }}>
+              {statusLabel(g.status)} · Gün {g.current_day}/{g.max_steps} · {formatDateTime(g.updated_at)}
+            </Text>
+            <Text style={{ color: c.text }}>
+              Kasa: {formatTL(g.current_cash)} · Net: {formatSignedTL(g.net_profit)}
+            </Text>
+            {g.grade ? <Text style={{ color: c.text }}>Not: {g.grade} ({g.final_score})</Text> : null}
+            {g.note ? <Text style={{ color: '#888' }}>📝 {g.note}</Text> : null}
+            <View style={styles.row}>
+              <Pressable onPress={() => openGame(g)} style={[styles.btnSmall, { backgroundColor: ACCENT }]}>
+                <Text style={styles.btnText}>Aç</Text>
+              </Pressable>
+              <Pressable onPress={() => openEdit(g)} style={[styles.btnSmall, { backgroundColor: c.background }]}>
+                <Text style={{ color: c.text }}>Düzenle</Text>
+              </Pressable>
+              <Pressable onPress={() => handleDelete(g.id)}
+                style={[styles.btnSmall, { backgroundColor: confirmId === g.id ? '#D93025' : c.background }]}>
+                <Text style={{ color: confirmId === g.id ? '#fff' : c.text }}>
+                  {confirmId === g.id ? 'Emin misin?' : 'Sil'}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        ))}
+      </ScrollView>
+
+      {/* Düzenleme modalı */}
+      <Modal visible={editing !== null} transparent animationType="fade">
+        <View style={styles.overlay}>
+          <View style={[styles.modal, { backgroundColor: c.background }]}>
+            <Text style={[styles.h2, { color: c.text }]}>Kaydı Düzenle</Text>
+            <TextInput value={editTitle} onChangeText={setEditTitle} placeholder="Başlık"
+              placeholderTextColor="#888" style={input} />
+            <TextInput value={editNote} onChangeText={setEditNote} placeholder="Not"
+              placeholderTextColor="#888" multiline style={[input, { minHeight: 80 }]} />
+            <View style={styles.row}>
+              <Pressable onPress={saveEdit} style={[styles.btnSmall, { backgroundColor: ACCENT }]}>
+                <Text style={styles.btnText}>Kaydet</Text>
+              </Pressable>
+              <Pressable onPress={() => setEditing(null)} style={[styles.btnSmall, { backgroundColor: c.backgroundElement }]}>
+                <Text style={{ color: c.text }}>İptal</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Ayarlar modalı */}
+      <Modal visible={settingsOpen} transparent animationType="fade">
+        <View style={styles.overlay}>
+          <View style={[styles.modal, { backgroundColor: c.background }]}>
+            <Text style={[styles.h2, { color: c.text }]}>API Adresi</Text>
+            <TextInput value={apiUrl} onChangeText={setApiUrl} autoCapitalize="none"
+              placeholder="http://192.168.1.25:8000" placeholderTextColor="#888" style={input} />
+            {healthMsg ? <Text style={{ color: c.text }}>{healthMsg}</Text> : null}
+            <View style={styles.row}>
+              <Pressable onPress={testHealth} style={[styles.btnSmall, { backgroundColor: c.backgroundElement }]}>
+                <Text style={{ color: c.text }}>Bağlantıyı Test Et</Text>
+              </Pressable>
+              <Pressable onPress={saveSettings} style={[styles.btnSmall, { backgroundColor: ACCENT }]}>
+                <Text style={styles.btnText}>Kaydet</Text>
+              </Pressable>
+              <Pressable onPress={() => setSettingsOpen(false)} style={[styles.btnSmall, { backgroundColor: c.backgroundElement }]}>
+                <Text style={{ color: c.text }}>Kapat</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    justifyContent: 'center',
-    flexDirection: 'row',
-  },
-  safeArea: {
-    flex: 1,
-    paddingHorizontal: Spacing.four,
-    alignItems: 'center',
-    gap: Spacing.three,
-    paddingBottom: BottomTabInset + Spacing.three,
-    maxWidth: MaxContentWidth,
-  },
-  heroSection: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    flex: 1,
-    paddingHorizontal: Spacing.four,
-    gap: Spacing.four,
-  },
-  title: {
-    textAlign: 'center',
-  },
-  code: {
-    textTransform: 'uppercase',
-  },
-  stepContainer: {
-    gap: Spacing.three,
-    alignSelf: 'stretch',
-    paddingHorizontal: Spacing.three,
-    paddingVertical: Spacing.four,
-    borderRadius: Spacing.four,
-  },
+  container: { padding: 16, gap: 12, maxWidth: 720, width: '100%', alignSelf: 'center' },
+  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  h1: { fontSize: 28, fontWeight: '700' },
+  h2: { fontSize: 18, fontWeight: '600' },
+  h3: { fontSize: 16, fontWeight: '600' },
+  card: { padding: 14, borderRadius: 14, gap: 8 },
+  row: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
+  input: { borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 15 },
+  btn: { borderRadius: 10, paddingVertical: 12, alignItems: 'center' },
+  btnSmall: { borderRadius: 10, paddingVertical: 8, paddingHorizontal: 14 },
+  btnText: { color: '#fff', fontWeight: '600' },
+  error: { color: '#D93025' },
+  overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', padding: 20 },
+  modal: { borderRadius: 16, padding: 16, gap: 10, maxWidth: 520, width: '100%', alignSelf: 'center' },
 });
