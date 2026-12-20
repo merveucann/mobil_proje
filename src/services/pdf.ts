@@ -265,6 +265,42 @@ function buildReportHtml(reportData: ReportResponse, title?: string): string {
 </html>`;
 }
 
+/**
+ * Web'de karne HTML'ini gizli bir iframe içinde yazdırır.
+ * Print.printAsync web'de açık sayfanın kendisini bastığı için (sekme çubuğu dahil,
+ * ScrollView yüzünden yalnızca görünen kısım) kendi belgemizi ayrı bir çerçevede basıyoruz.
+ */
+function printHtmlOnWeb(html: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+
+    iframe.onload = () => {
+      try {
+        const win = iframe.contentWindow;
+        if (!win) throw new Error('Yazdırma penceresi oluşturulamadı.');
+        win.focus();
+        win.print(); // "Yazdır / PDF olarak kaydet" penceresi açılır
+        setTimeout(() => {
+          iframe.remove();
+          resolve();
+        }, 1000);
+      } catch (e) {
+        iframe.remove();
+        reject(e);
+      }
+    };
+
+    iframe.srcdoc = html;
+    document.body.appendChild(iframe);
+  });
+}
+
 /** PDF oluşturur: web'de yazdır/PDF kaydet penceresi, mobilde yerel paylaşım menüsü açılır. */
 export async function shareReportPdf(
   reportData: ReportResponse,
@@ -273,7 +309,7 @@ export async function shareReportPdf(
   const html = buildReportHtml(reportData, title);
 
   if (Platform.OS === 'web') {
-    await Print.printAsync({ html });
+    await printHtmlOnWeb(html);
     return 'printed';
   }
 

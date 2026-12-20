@@ -2,14 +2,14 @@ import { Platform } from 'react-native';
 
 import { getSetting } from '@/db/database';
 import type {
-    DefaultsResponse,
-    HealthResponse,
-    NextDayRequest,
-    NextDayResponse,
-    ReportRequest,
-    ReportResponse,
-    StartRequest,
-    StartResponse,
+  DefaultsResponse,
+  HealthResponse,
+  NextDayRequest,
+  NextDayResponse,
+  ReportRequest,
+  ReportResponse,
+  StartRequest,
+  StartResponse,
 } from '@/types/simulation';
 
 export const API_URL_SETTING_KEY = 'api_base_url';
@@ -59,7 +59,7 @@ async function requestJson<T>(
   path: string,
   options: RequestInit = {},
   overrideUrl?: string,
-  timeoutMs = 45000,
+  timeoutMs = 90000,
 ): Promise<T> {
   const baseUrl = await resolveApiUrl(overrideUrl);
   const controller = new AbortController();

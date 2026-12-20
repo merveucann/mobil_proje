@@ -1,5 +1,7 @@
-fastapi
-uvicorn[standard]
-pydantic>=2
-groq
-python-dotenv
+fastapi==0.168.3
+uvicorn[standard]==0.58.0
+pydantic==2.14.4
+groq==1.7.0
+python-dotenv==1.2.4
+httpx==0.29.0
+starlette==1.11.2

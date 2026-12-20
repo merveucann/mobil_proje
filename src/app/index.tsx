@@ -1,8 +1,8 @@
-// src/app/index.tsx — Oyunlar ekranı: yeni oyun, kayıt listesi (CRUD), API ayarları
+// src/app/index.tsx — Oyunlar ekranı: yeni oyun, kayıt listesi (CRUD), ayarlar (API adresi + günlük hatırlatma)
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
 import {
-  ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet,
+  ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Switch,
   Text, TextInput, useColorScheme, View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -16,10 +16,12 @@ import {
 import {
   API_URL_SETTING_KEY, checkHealth, getDefaultApiUrl, normalizeBaseUrl,
 } from '@/services/api';
+import { cancelReminders, scheduleDailyReminder } from '@/services/device';
 import type { SavedSimulation } from '@/types/simulation';
 import { formatDateTime, formatSignedTL, formatTL, statusLabel } from '@/utils/format';
 
 const ACCENT = '#208AEF';
+const REMINDER_KEY = 'daily_reminder'; // ayar tablosunda '1' = açık, '0' = kapalı
 
 export default function GamesScreen() {
   const scheme = useColorScheme();
@@ -47,6 +49,8 @@ export default function GamesScreen() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [apiUrl, setApiUrl] = useState('');
   const [healthMsg, setHealthMsg] = useState<string | null>(null);
+  const [reminderOn, setReminderOn] = useState(false);
+  const [reminderMsg, setReminderMsg] = useState<string | null>(null);
 
   const errText = (e: unknown) => (e instanceof Error ? e.message : 'Bilinmeyen hata');
 
@@ -124,16 +128,20 @@ export default function GamesScreen() {
     }
   };
 
-  // Ayarlar: API adresi
+  // Ayarlar: API adresi + hatırlatma durumu
   const openSettings = async () => {
     setHealthMsg(null);
+    setReminderMsg(null);
     let saved: string | null = null;
+    let reminder: string | null = null;
     try {
       saved = await getSetting(API_URL_SETTING_KEY);
+      reminder = await getSetting(REMINDER_KEY);
     } catch {
       // SQLite hazır değilse varsayılana düş
     }
     setApiUrl(saved ?? getDefaultApiUrl());
+    setReminderOn(reminder === '1');
     setSettingsOpen(true);
   };
   const saveSettings = async () => {
@@ -151,6 +159,31 @@ export default function GamesScreen() {
       setHealthMsg(`✅ Bağlandı: ${r.service} (${r.status})`);
     } catch (e) {
       setHealthMsg(`❌ ${errText(e)}`);
+    }
+  };
+
+  // Cihaz özelliği: her akşam 20:00 yerel bildirim (device.ts). Web'de false döner.
+  const toggleReminder = async (value: boolean) => {
+    setReminderMsg(null);
+    try {
+      if (value) {
+        const ok = await scheduleDailyReminder(20, 0);
+        if (!ok) {
+          setReminderOn(false);
+          setReminderMsg('Hatırlatma yalnızca telefonda ve bildirim izni verilirse çalışır.');
+          return;
+        }
+        await setSetting(REMINDER_KEY, '1');
+        setReminderOn(true);
+        setReminderMsg('Her akşam 20:00’de hatırlatılacak.');
+      } else {
+        await cancelReminders();
+        await setSetting(REMINDER_KEY, '0');
+        setReminderOn(false);
+        setReminderMsg('Hatırlatma kapatıldı.');
+      }
+    } catch (e) {
+      setReminderMsg(errText(e));
     }
   };
 
@@ -254,6 +287,19 @@ export default function GamesScreen() {
               <Pressable onPress={testHealth} style={[styles.btnSmall, { backgroundColor: c.backgroundElement }]}>
                 <Text style={{ color: c.text }}>Bağlantıyı Test Et</Text>
               </Pressable>
+            </View>
+
+            {/* Günlük hatırlatma anahtarı */}
+            <View style={styles.switchRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.h3, { color: c.text }]}>Günlük hatırlatma</Text>
+                <Text style={{ color: '#888', fontSize: 12 }}>Her akşam 20:00’de kriz kontrolü bildirimi</Text>
+              </View>
+              <Switch value={reminderOn} onValueChange={toggleReminder} />
+            </View>
+            {reminderMsg ? <Text style={{ color: '#888' }}>{reminderMsg}</Text> : null}
+
+            <View style={styles.row}>
               <Pressable onPress={saveSettings} style={[styles.btnSmall, { backgroundColor: ACCENT }]}>
                 <Text style={styles.btnText}>Kaydet</Text>
               </Pressable>
@@ -269,13 +315,14 @@ export default function GamesScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { padding: 16, gap: 12, maxWidth: 720, width: '100%', alignSelf: 'center' },
+  container: { padding: 16, paddingTop: 72, gap: 12, maxWidth: 720, width: '100%', alignSelf: 'center' },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   h1: { fontSize: 28, fontWeight: '700' },
   h2: { fontSize: 18, fontWeight: '600' },
   h3: { fontSize: 16, fontWeight: '600' },
   card: { padding: 14, borderRadius: 14, gap: 8 },
   row: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
+  switchRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   input: { borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 15 },
   btn: { borderRadius: 10, paddingVertical: 12, alignItems: 'center' },
   btnSmall: { borderRadius: 10, paddingVertical: 8, paddingHorizontal: 14 },

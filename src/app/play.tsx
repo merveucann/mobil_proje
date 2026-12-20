@@ -214,15 +214,18 @@ export default function PlayScreen() {
               </View>
             ))}
 
-            <Text style={{ color: overBudget ? '#D93025' : c.text }}>
+                       <Text style={{ color: overBudget ? '#D93025' : c.text }}>
               Tahmini harcama: {formatTL(estimate)}
-              {overBudget ? ' — kasadan fazla! Kasa eksiye düşer, iflas riski artar.' : ''}
+              {overBudget ? ' — kasadan fazla! Bu kararla gün ilerletilemez, harcamayı azalt.' : ''}
             </Text>
 
-            <Pressable onPress={handlePlay} disabled={sim.loading}
-              style={[styles.btn, { backgroundColor: ACCENT, opacity: sim.loading ? 0.6 : 1 }]}>
+            {/* Kasa yetersizse buton gri ve kapalı (backend allow_overdraft=false ile de reddeder) */}
+            <Pressable onPress={handlePlay} disabled={sim.loading || overBudget}
+              style={[styles.btn, { backgroundColor: overBudget ? '#666' : ACCENT, opacity: sim.loading ? 0.6 : 1 }]}>
               {sim.loading ? <ActivityIndicator color="#fff" /> : <Text style={styles.btnText}>Günü İlerlet ▶</Text>}
             </Pressable>
+
+           
           </>
         ) : null}
 
