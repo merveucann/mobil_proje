@@ -75,6 +75,28 @@ export default function PlayScreen() {
     }
   }, [lastDay]);
 
+  // Oyun bittiğinde otomatik Finans ekranına geç (kullanıcı Kriz sekmesine dönerse tekrar yönlendirme)
+  const lastRedirected = useRef<string | null>(null);
+  useEffect(() => {
+    if (!lastDay || !state) {
+      lastRedirected.current = null;
+      return;
+    }
+    if (!lastDay.state.is_game_over || !state.is_game_over) return;
+    if (
+      lastDay.state.step !== state.step ||
+      lastDay.state.current_cash !== state.current_cash
+    ) {
+      return;
+    }
+
+    const redirectKey = `${sim.activeId ?? 'none'}-${lastDay.played_day}`;
+    if (lastRedirected.current === redirectKey) return;
+    lastRedirected.current = redirectKey;
+
+    router.navigate('/finance');
+  }, [lastDay, state, sim.activeId, router]);
+
   // Tahmini maliyet: stok = adet × MEVCUT fiyat × cost_ratio (backend kuralı), reklam = TL
   const estimate = useMemo(() => {
     if (!state) return 0;
@@ -139,8 +161,8 @@ export default function PlayScreen() {
             <Text style={styles.btnText}>
               {state.bankruptcy ? '💀 İflas ettin. Oyun bitti.' : '⏰ Süre doldu. Oyun bitti.'}
             </Text>
-            <Pressable onPress={() => router.navigate('/report')} style={[styles.btn, { backgroundColor: ACCENT }]}>
-              <Text style={styles.btnText}>Karneyi Gör</Text>
+            <Pressable onPress={() => router.navigate('/finance')} style={[styles.btn, { backgroundColor: ACCENT }]}>
+              <Text style={styles.btnText}>Finansı Gör</Text>
             </Pressable>
           </View>
         ) : null}
@@ -214,7 +236,7 @@ export default function PlayScreen() {
               </View>
             ))}
 
-                       <Text style={{ color: overBudget ? '#D93025' : c.text }}>
+            <Text style={{ color: overBudget ? '#D93025' : c.text }}>
               Tahmini harcama: {formatTL(estimate)}
               {overBudget ? ' — kasadan fazla! Bu kararla gün ilerletilemez, harcamayı azalt.' : ''}
             </Text>
@@ -224,8 +246,6 @@ export default function PlayScreen() {
               style={[styles.btn, { backgroundColor: overBudget ? '#666' : ACCENT, opacity: sim.loading ? 0.6 : 1 }]}>
               {sim.loading ? <ActivityIndicator color="#fff" /> : <Text style={styles.btnText}>Günü İlerlet ▶</Text>}
             </Pressable>
-
-           
           </>
         ) : null}
 
