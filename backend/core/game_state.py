@@ -371,11 +371,3 @@ if __name__ == "__main__":
 
     print("\n[OK] GameState modülü hatasız çalışıyor.\n")
     
-    
-    print("\n[ACTION] 50 adet Soya Mum stok alınıyor...")
-    test_state = process_action(
-        test_state,
-        stock_purchases={"Soya Mum": 50},
-        allow_overdraft=False,
-    )
-    print(f"   - Yeni Soya Mum Stoku: {test_state.products[0].stock_count}")
