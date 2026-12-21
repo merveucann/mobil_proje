@@ -3,9 +3,6 @@ api.py
 ======
 StressCore Mobile — FastAPI Backend Servisi
 
-Streamlit arayüzünün (app.py / ui/) yerini alır ve mevcut core/ + agents/
-modüllerini Android (Retrofit/OkHttp) istemcisine JSON API olarak açar.
-
 Çalıştırma:
     python -m uvicorn api:app --host 0.0.0.0 --port 8000 --reload
 """
@@ -60,7 +57,7 @@ app.add_middleware(
 
 
 # ---------------------------------------------------------------------------
-# İstek / Yanıt Şemaları (Android Retrofit Sözleşmesi)
+# İstek / Yanıt Şemaları
 # ---------------------------------------------------------------------------
 
 class ProductInput(BaseModel):
@@ -145,6 +142,25 @@ def _profit_trend(state: SimulationState) -> str:
     return "başlangıç"
 
 
+def _resolve_category_products(
+    category: Optional[str],
+    starting_budget: float,
+) -> Optional[List[Dict[str, Any]]]:
+    """
+    products verilmeden yalnızca category (ör. 'Soya Mum') gönderilirse
+    varsayılan ürünlerden eşleşeni seçip bütçeye göre stok ölçekler.
+    """
+    if not category:
+        return None
+    target = category.strip().lower()
+    scale = max(0.0, starting_budget / 100_000.0)
+    for item in DEFAULT_PRODUCTS:
+        if item["name"].strip().lower() == target:
+            scaled_stock = max(10, int(round(item["stock_count"] * scale)))
+            return [{**item, "stock_count": scaled_stock}]
+    return None
+
+
 def _generate_market_for_day(
     state: SimulationState,
     day_number: int,
@@ -187,7 +203,11 @@ def get_defaults() -> Dict[str, Any]:
 @app.post("/simulation/start", response_model=StartResponse)
 def start_simulation(req: StartRequest) -> StartResponse:
     try:
-        raw_products = [p.model_dump() for p in req.products] if req.products else None
+        if req.products:
+            raw_products = [p.model_dump() for p in req.products]
+        else:
+            raw_products = _resolve_category_products(req.category, req.starting_budget)
+
         state = init_state(
             starting_budget=req.starting_budget,
             max_steps=req.max_steps,

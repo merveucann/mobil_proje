@@ -1,3 +1,4 @@
+// src/components/app-tabs.web.tsx — Sade web üst navigasyon çubuğu
 import {
   TabList,
   TabListProps,
@@ -7,14 +8,17 @@ import {
   TabTriggerSlotProps,
 } from 'expo-router/ui';
 import type { ComponentProps } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import {
+  Pressable,
+  StyleSheet,
+  Text,
+  useColorScheme,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 
-import { MaxContentWidth, Spacing } from '@/constants/theme';
+import { Colors } from '@/constants/theme';
 
-import { ThemedText } from './themed-text';
-import { ThemedView } from './themed-view';
-
-// Sekmeler: name = rota dosyası adı, href = adres
 const TABS = [
   { name: 'index', href: '/', label: 'Oyunlar' },
   { name: 'play', href: '/play', label: 'Kriz' },
@@ -23,79 +27,176 @@ const TABS = [
 ] as const;
 
 export default function AppTabs() {
+  const { width } = useWindowDimensions();
+  const compact = width < 520;
+
   return (
     <Tabs>
-      <TabSlot style={{ height: '100%' }} />
       <TabList asChild>
-        <CustomTabList>
+        <CustomTabList compact={compact}>
           {TABS.map((t) => (
             <TabTrigger key={t.name} name={t.name} href={t.href} asChild>
-              <TabButton>{t.label}</TabButton>
+              <TabButton compact={compact}>{t.label}</TabButton>
             </TabTrigger>
           ))}
         </CustomTabList>
       </TabList>
+      <TabSlot style={{ flex: 1 }} />
     </Tabs>
   );
 }
 
-type TabButtonProps = Omit<TabTriggerSlotProps, 'ref'> & Pick<ComponentProps<typeof Pressable>, 'ref'>;
+type TabButtonProps = Omit<TabTriggerSlotProps, 'ref'> &
+  Pick<ComponentProps<typeof Pressable>, 'ref'> & {
+    compact?: boolean;
+  };
 
-export function TabButton({ children, isFocused, ...props }: TabButtonProps) {
+export function TabButton({
+  children,
+  compact = false,
+  isFocused,
+  ...props
+}: TabButtonProps) {
+  const scheme = useColorScheme();
+  const c = Colors[scheme === 'dark' ? 'dark' : 'light'];
+
   return (
-    <Pressable {...props} style={({ pressed }) => pressed && styles.pressed}>
-      <ThemedView
-        type={isFocused ? 'backgroundSelected' : 'backgroundElement'}
-        style={styles.tabButtonView}>
-        <ThemedText type="small" themeColor={isFocused ? 'text' : 'textSecondary'}>
+    <Pressable
+      {...props}
+      style={({ pressed }) => [styles.tabPressable, pressed && styles.pressed]}
+    >
+      <View
+        style={[
+          styles.tabButtonView,
+          compact && styles.tabButtonCompact,
+          { borderBottomColor: isFocused ? c.primary : 'transparent' },
+        ]}
+      >
+        <Text
+          numberOfLines={1}
+          style={[
+            styles.tabLabel,
+            compact && styles.tabLabelCompact,
+            {
+              color: isFocused ? c.text : c.textSecondary,
+              fontWeight: isFocused ? '700' : '500',
+            },
+          ]}
+        >
           {children}
-        </ThemedText>
-      </ThemedView>
+        </Text>
+      </View>
     </Pressable>
   );
 }
 
-export function CustomTabList(props: TabListProps) {
+type CustomTabListProps = TabListProps & {
+  compact?: boolean;
+};
+
+export function CustomTabList({
+  compact = false,
+  children,
+  style,
+  ...props
+}: CustomTabListProps) {
+  const scheme = useColorScheme();
+  const c = Colors[scheme === 'dark' ? 'dark' : 'light'];
+
   return (
-    <View {...props} style={styles.tabListContainer}>
-      <ThemedView type="backgroundElement" style={styles.innerContainer}>
-        <ThemedText type="smallBold" style={styles.brandText}>
-          StressCore
-        </ThemedText>
-        {props.children}
-      </ThemedView>
+    <View
+      {...props}
+      style={[
+        styles.barOuter,
+        { backgroundColor: c.backgroundElement, borderBottomColor: c.border },
+        style,
+      ]}
+    >
+      <View style={[styles.barInner, compact && styles.barInnerCompact]}>
+        <View style={styles.brandWrap}>
+          <View style={[styles.brandMark, { backgroundColor: c.primary }]}>
+            <Text style={styles.brandMarkText}>SC</Text>
+          </View>
+          {!compact ? (
+            <Text style={[styles.brandText, { color: c.text }]}>StressCore</Text>
+          ) : null}
+        </View>
+
+        <View style={styles.tabsRow}>{children}</View>
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  tabListContainer: {
-    position: 'absolute',
+  barOuter: {
     width: '100%',
-    padding: Spacing.three,
-    justifyContent: 'center',
+    borderBottomWidth: 1,
     alignItems: 'center',
-    flexDirection: 'row',
   },
-  innerContainer: {
-    paddingVertical: Spacing.two,
-    paddingHorizontal: Spacing.five,
-    borderRadius: Spacing.five,
+  barInner: {
+    width: '100%',
+    maxWidth: 720,
+    paddingHorizontal: 16,
+    height: 54,
     flexDirection: 'row',
     alignItems: 'center',
-    flexGrow: 1,
-    gap: Spacing.two,
-    maxWidth: MaxContentWidth,
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  barInnerCompact: {
+    paddingHorizontal: 10,
+    gap: 8,
+  },
+  brandWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  brandMark: {
+    width: 26,
+    height: 26,
+    borderRadius: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  brandMarkText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.3,
   },
   brandText: {
-    marginRight: 'auto',
+    fontSize: 15,
+    fontWeight: '700',
+    letterSpacing: -0.2,
+  },
+  tabsRow: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    height: '100%',
+    gap: 2,
+  },
+  tabPressable: {
+    justifyContent: 'center',
+    height: '100%',
   },
   pressed: {
     opacity: 0.7,
   },
   tabButtonView: {
-    paddingVertical: Spacing.one,
-    paddingHorizontal: Spacing.three,
-    borderRadius: Spacing.three,
+    height: '100%',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+    borderBottomWidth: 2,
+  },
+  tabButtonCompact: {
+    paddingHorizontal: 8,
+  },
+  tabLabel: {
+    fontSize: 14,
+  },
+  tabLabelCompact: {
+    fontSize: 13,
   },
 });

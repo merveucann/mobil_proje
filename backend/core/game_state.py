@@ -2,13 +2,6 @@
 core/game_state.py
 ==================
 Stratejik Risk Simülasyonu — Simülasyon Motoru (FastAPI Uyumlu)
-
-Streamlit bağımlılığı yoktur; oyun döngüsünü durumsuz (stateless) fonksiyonlarla yönetir:
-- init_state       → Başlangıç durumunu oluşturur
-- process_action   → Oyuncu kararını doğrular, uygular ve maliyetleri hesaplar
-- step_forward     → Simülasyonu bir tur ilerletir ve oyun sonunu kontrol eder
-- get_summary_dict → Geriye dönük uyumlu Türkçe özet sözlük
-- get_api_summary  → FastAPI/Android için sabit anahtarlı JSON özet
 """
 
 from __future__ import annotations
@@ -18,14 +11,13 @@ import os
 import sys
 from typing import Any, Dict, List, Optional, Sequence, Union
 
-# Dosya doğrudan "python core/game_state.py" ile çalıştırılırsa kök dizini ekle
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from core.models import ProductState, SimulationState
 
 # ---------------------------------------------------------------------------
-# Sabitler (Orijinal Değerler Korundu)
+# Sabitler
 # ---------------------------------------------------------------------------
 
 DEFAULT_PRODUCTS: List[Dict[str, Any]] = [
@@ -35,10 +27,8 @@ DEFAULT_PRODUCTS: List[Dict[str, Any]] = [
 ]
 
 BANKRUPTCY_THRESHOLD: float = 0.0
-WIN_TARGET_MULTIPLIER: float = 3.0  
+WIN_TARGET_MULTIPLIER: float = 3.0
 MAX_STEPS: int = 30
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -71,7 +61,7 @@ def _validate_non_negative_int(value: Any, field_name: str) -> int:
 
 
 # ---------------------------------------------------------------------------
-# INIT_STATE — Başlangıç Durumu Oluşturucu
+# INIT_STATE
 # ---------------------------------------------------------------------------
 
 def init_state(
@@ -79,14 +69,6 @@ def init_state(
     max_steps: int = MAX_STEPS,
     products: Optional[Sequence[Union[Dict[str, Any], ProductState]]] = None,
 ) -> SimulationState:
-    """
-    Yeni bir simülasyon başlatır ve başlangıç durumunu döndürür.
-
-    Args:
-        starting_budget: Başlangıç nakit miktarı (TL, > 0).
-        max_steps:       Toplam tur/gün sayısı (>= 1).
-        products:        Özel ürün listesi (dict veya ProductState); None/boş ise varsayılanlar kullanılır.
-    """
     budget = _validate_positive_float(starting_budget, "starting_budget")
     if isinstance(max_steps, bool) or int(max_steps) < 1:
         raise ValueError("max_steps en az 1 olmalıdır.")
@@ -97,7 +79,7 @@ def init_state(
     else:
         scale = max(0.0, budget / 100_000.0)
         raw_list = [
-            {**p, "stock_count": int(round(p["stock_count"] * scale))}
+            {**p, "stock_count": max(1, int(round(p["stock_count"] * scale)))}
             for p in DEFAULT_PRODUCTS
         ]
 
@@ -105,7 +87,7 @@ def init_state(
         p.model_copy(deep=True) if isinstance(p, ProductState) else ProductState(**p)
         for p in raw_list
     ]
-    
+
     state = SimulationState(
         step=0,
         max_steps=steps,
@@ -120,12 +102,12 @@ def init_state(
         ai_report=None,
         event_log=[],
     )
-    state.log_event("🚀 Simülasyon başlatıldı. İyi şanslar!")
+    state.log_event("Simülasyon başlatıldı.")
     return state
 
 
 # ---------------------------------------------------------------------------
-# PROCESS_ACTION — Oyuncu Kararını Uygula
+# PROCESS_ACTION
 # ---------------------------------------------------------------------------
 
 def process_action(
@@ -135,25 +117,13 @@ def process_action(
     ad_budgets: Optional[Dict[str, float]] = None,
     allow_overdraft: bool = True,
 ) -> SimulationState:
-    """
-    Oyuncunun bu tur için verdiği kararları (fiyat, stok, reklam) uygular.
-
-    Not: Aynı turda hem fiyat değişikliği hem stok alımı verilirse, stok birim
-    maliyeti mevcut (eski) satış fiyatı * cost_ratio üzerinden hesaplanır.
-
-    Args:
-        state:           Mevcut simülasyon durumu.
-        price_changes:   {ürün_adı: yeni_fiyat} — fiyat güncellemeleri (> 0).
-        stock_purchases: {ürün_adı: adet} — stok alımları (>= 0).
-        ad_budgets:      {ürün_adı: bütçe_TL} — reklam harcamaları (>= 0).
-        allow_overdraft: False ise kasa yetersiz olduğunda ValueError fırlatır.
-    """
     if state.is_game_over:
         raise ValueError("Oyun sona erdiği için yeni işlem yapılamaz.")
 
     price_changes = price_changes or {}
     stock_purchases = stock_purchases or {}
     ad_budgets = ad_budgets or {}
+    ref_prices = state.reference_prices or {}
 
     updated_products: List[ProductState] = []
     total_cost = 0.0
@@ -170,21 +140,22 @@ def process_action(
                 price_changes[product.name], f"{product.name} fiyatı"
             )
             updates["price"] = new_price
-            action_log.append(f"💰 {product.name} fiyatı {new_price:,.0f} TL olarak güncellendi")
+            action_log.append(f"{product.name} satış fiyatı {new_price:,.0f} TL olarak güncellendi.")
 
-        # 2. Stok alımı (birim maliyet = mevcut fiyat * cost_ratio)
+        # 2. Stok alımı (toptan maliyet referans fiyata sabittir)
         if product.name in stock_purchases:
             qty = _validate_non_negative_int(
                 stock_purchases[product.name], f"{product.name} stok adedi"
             )
             if qty > 0:
-                unit_cost = product.price * product.cost_ratio
+                base_price = ref_prices.get(product.name, product.price)
+                unit_cost = round(base_price * product.cost_ratio, 2)
                 cost = round(qty * unit_cost, 2)
                 total_cost = round(total_cost + cost, 2)
                 turn_inventory_delta = round(turn_inventory_delta + cost, 2)
                 updates["stock_count"] = product.stock_count + qty
                 action_log.append(
-                    f"📦 {product.name}: +{qty} adet stok alındı | Maliyet: {cost:,.0f} TL"
+                    f"{product.name}: +{qty} adet stok alındı (Maliyet: {cost:,.0f} TL)."
                 )
 
         # 3. Reklam bütçesi
@@ -196,7 +167,7 @@ def process_action(
             if budget > 0:
                 total_cost = round(total_cost + budget, 2)
                 turn_marketing_delta = round(turn_marketing_delta + budget, 2)
-                action_log.append(f"📣 {product.name}: {budget:,.0f} TL reklam bütçesi atandı")
+                action_log.append(f"{product.name}: {budget:,.0f} TL reklam bütçesi ayrıldı.")
 
         updated_products.append(
             product.model_copy(update=updates) if updates else product
@@ -225,25 +196,17 @@ def process_action(
 
     if total_cost > 0:
         new_state.log_event(
-            f"💸 Toplam hamle maliyeti: {total_cost:,.0f} TL | Kasa: {new_cash:,.0f} TL"
+            f"Tur başı harcama: {total_cost:,.0f} TL | Kalan kasa: {new_cash:,.0f} TL"
         )
 
     return new_state
 
 
 # ---------------------------------------------------------------------------
-# STEP_FORWARD — Turu İlerlet ve Oyun Sonu Kontrolü
+# STEP_FORWARD
 # ---------------------------------------------------------------------------
 
 def step_forward(state: SimulationState) -> SimulationState:
-    """
-    Simülasyonu bir tur ilerletir (T → T+1) ve oyun sonu koşullarını kontrol eder.
-
-    Oyun sonu koşulları:
-    - İflas : current_cash <= 0
-    - Zafer : current_cash >= total_budget * WIN_TARGET_MULTIPLIER (oyun devam eder)
-    - Süre  : step >= max_steps
-    """
     if state.is_game_over:
         return state
 
@@ -260,54 +223,51 @@ def step_forward(state: SimulationState) -> SimulationState:
         "event_log": list(state.event_log),
     }
 
-    # — İflas kontrolü —
-    if state.current_cash <= BANKRUPTCY_THRESHOLD:
+    # İflas kontrolü (gün sayacı da ilerletilir)
+    if state.bankruptcy or state.current_cash <= BANKRUPTCY_THRESHOLD:
         updates.update({"current_cash": 0.0, "is_game_over": True, "bankruptcy": True})
         new_state = state.model_copy(update=updates)
-        new_state.log_event("💀 İFLAS! Nakit tükendi. Simülasyon sona erdi.")
+        new_state.log_event(f"Gün {new_step}: Nakit tükendi, simülasyon iflasla sona erdi.")
         return new_state
 
     extra_logs: List[str] = []
 
-    # — Zafer kontrolü (oyunu durdurmaz; süre bitimine de bakılmaya devam edilir) —
+    # Hedef nakit kontrolü
     win_target = state.total_budget * WIN_TARGET_MULTIPLIER
     if state.current_cash >= win_target and not state.win:
         updates["win"] = True
         extra_logs.append(
-            f"🏆 BÜYÜK BAŞARI! Hedef nakit ({win_target:,.0f} TL) aşıldı! "
-            f"Mevcut kasa: {state.current_cash:,.0f} TL."
+            f"Hedef nakit ({win_target:,.0f} TL) aşıldı. Mevcut kasa: {state.current_cash:,.0f} TL."
         )
 
-    # — Süre doldu kontrolü —
+    # Süre doldu kontrolü
     if new_step >= state.max_steps:
         updates["is_game_over"] = True
         new_state = state.model_copy(update=updates)
         for msg in extra_logs:
             new_state.log_event(msg)
         new_state.log_event(
-            f"⏰ Simülasyon süresi doldu ({state.max_steps} gün). "
-            f"Final kasa: {state.current_cash:,.0f} TL"
+            f"Süre doldu ({state.max_steps} gün). Final kasa: {state.current_cash:,.0f} TL."
         )
         return new_state
 
-    # — Normal tur geçişi —
+    # Normal tur geçişi
     new_state = state.model_copy(update=updates)
     for msg in extra_logs:
         new_state.log_event(msg)
     new_state.log_event(
-        f"⏩ Gün {new_step}/{state.max_steps} | "
+        f"Gün {new_step}/{state.max_steps} tamamlandı | "
         f"Kasa: {state.current_cash:,.0f} TL | "
-        f"Net K/Z: {state.net_profit:+,.0f} TL"
+        f"Kümülatif K/Z: {state.net_profit:+,.0f} TL"
     )
     return new_state
 
 
 # ---------------------------------------------------------------------------
-# Yardımcı Özet Fonksiyonları
+# Özet Fonksiyonları
 # ---------------------------------------------------------------------------
 
 def get_summary_dict(state: SimulationState) -> Dict[str, Any]:
-    """Geriye dönük uyumlu Türkçe özet sözlük."""
     return {
         "Gün": state.step,
         "Kasa (TL)": round(max(state.current_cash, 0.0), 2),
@@ -322,7 +282,6 @@ def get_summary_dict(state: SimulationState) -> Dict[str, Any]:
 
 
 def get_api_summary(state: SimulationState) -> Dict[str, Any]:
-    """FastAPI ve Android istemcisi için sabit anahtarlı JSON özet."""
     status = "IFLAS" if state.bankruptcy else "BITTI" if state.is_game_over else "DEVAM"
     return {
         "step": state.step,
@@ -340,34 +299,21 @@ def get_api_summary(state: SimulationState) -> Dict[str, Any]:
     }
 
 
-# ---------------------------------------------------------------------------
-# Terminal Testi
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
     if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-    print("\n>>> GameState Terminal Testi Başlatılıyor...\n")
-
-    test_state = init_state()
-    print(f"[INIT] Başlangıç Kasası: {test_state.current_cash:,.0f} TL")
-    for prod in test_state.products:
-        print(f"   - {prod.name}: {prod.stock_count} adet | Fiyat: {prod.price} TL")
-
-    print("\n[ACTION] 50 adet Seramik ve Porselen Atölyesi stok alınıyor...")
+    test_state = init_state(
+        starting_budget=10_000,
+        products=[{"name": "Soya Mum", "price": 300.0, "stock_count": 10, "cost_ratio": 0.55}],
+    )
+    test_state = test_state.model_copy(update={"reference_prices": {"Soya Mum": 300.0}})
     test_state = process_action(
         test_state,
-        stock_purchases={"Seramik ve Porselen Atölyesi": 50},
+        price_changes={"Soya Mum": 100.0},
+        stock_purchases={"Soya Mum": 5},
         allow_overdraft=False,
     )
-    print(f"   - Yeni Seramik Stoku: {test_state.products[0].stock_count}")
-    print(f"   - Güncel Kasa: {test_state.current_cash:,.0f} TL")
-
-    print("\n[STEP] Tur ilerletiliyor...")
+    print(f"5 adet stok maliyeti (referans 300 TL -> 165/adet = 825 TL): {test_state.turn_inventory_cost}")
     test_state = step_forward(test_state)
-    print(f"   - Mevcut Gün: {test_state.step}/{test_state.max_steps}")
-    print(f"   - API Özeti: {get_api_summary(test_state)}")
-
-    print("\n[OK] GameState modülü hatasız çalışıyor.\n")
-    
+    print(f"Gün: {test_state.step} | Kasa: {test_state.current_cash}")

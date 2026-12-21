@@ -1,21 +1,7 @@
 """
 agents/customer_agent.py
 ========================
-Stratejik Risk Simülasyonu — Müşteri / Talep Davranış Motoru (FastAPI & LLM Uyumlu)
-
-İki katmanlı mimari:
-1. Kural motoru: Deterministik talep hesabı (hızlı, her zaman çalışır)
-2. LLM katmanı: Kural motorunun sayısal çıktısını yorumlar ve şu üç şeyi ekler:
-   - Zengin müşteri geri bildirimi (segment sesinden anlatı)
-   - Memnuniyet skoru yorumu (neden yüksek/düşük)
-   - Stratejik uyarı (kullanıcıya karar ipucu)
-
-LLM, sayısal satış hesaplarını (units_sold, revenue) DEĞİŞTİRMEZ — sadece zenginleştirir.
-Groq API yanıt vermezse kural tabanlı dinamik fallback devreye girer.
-
-Kullanım:
-    from agents.customer_agent import run as customer_run
-    state, enrichment = customer_run(state, reference_prices={...})
+Stratejik Risk Simülasyonu — Müşteri / Talep Davranış Motoru
 """
 
 from __future__ import annotations
@@ -31,7 +17,6 @@ from typing import Dict, List, Optional, Tuple
 
 from groq import Groq
 
-# Dosya doğrudan "python agents/customer_agent.py" ile çalıştırılırsa kök dizini ekle
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -47,7 +32,7 @@ PRICE_SENSITIVITY_THRESHOLD: float = 0.15
 DAILY_BASE_DEMAND: Dict[str, int] = {
     "Soya Mum": 12,
     "Hediye Sabun Seti": 16,
-    "Oda Kokusu Difüzörü": 8,
+    "Oda Kokusu Difüzörü": 10,
 }
 DEFAULT_BASE_DEMAND: int = 10
 AD_BOOST_FACTOR: float = 0.08
@@ -62,7 +47,7 @@ LLM_RETRY_DELAY_SECONDS: float = 0.8
 
 
 # ---------------------------------------------------------------------------
-# Kural Motoru — Sayısal Hesaplar (Orijinal Formüller Korundu)
+# Kural Motoru — Sayısal Hesaplar
 # ---------------------------------------------------------------------------
 
 def price_sensitivity(
@@ -88,10 +73,6 @@ def calculate_demand(
     market_condition: MarketCondition,
     reference_prices: Dict[str, float],
 ) -> Tuple[int, float, Dict]:
-    """
-    Kural tabanlı talep hesabı.
-    Returns: (units_sold, revenue, calculation_context)
-    """
     if product.stock_count == 0:
         return 0, 0.0, {"reason": "stok_yok", "product": product.name}
 
@@ -159,16 +140,15 @@ def _build_customer_prompt(
     step: int,
     state_context: Dict,
 ) -> str:
-    """Kural motorunun sayısal çıktısını LLM'e göndererek zengin yorumlama alır."""
     sales_text = json.dumps(sales_results, ensure_ascii=False, indent=2)
+    category_label = state_context.get("category") or "Doğal ev kokusu ve bakım"
 
-    return f"""Sen bir B2B e-ticaret simülasyonunun Müşteri Davranış Analisti'sin.
-Aşağıdaki satış verileri kural motoru tarafından hesaplandı. Senin görevin bu
-sayısal gerçeklere dayanarak 3 şey üretmek:
+    return f"""Sen "{category_label}" satışı yapan küçük bir doğal ürün atölyesinin Müşteri Davranış Analistisin.
+Aşağıdaki satış verileri kural motoru tarafından hesaplandı. Sayısal gerçeklere dayanarak 3 alan üret:
 
-1. customer_feedback  : Müşteri segmentinin bu günkü deneyimini yansıtan 1-2 cümle Türkçe yorum
-2. satisfaction_score : 1.0-10.0 arası float (sayısal verilere dayanarak hesapla)
-3. strategic_warning  : Verilerden çıkan 1 cümle gözlemsel Türkçe stratejik uyarı
+1. customer_feedback  : Müşterilerin bu günkü deneyimini yansıtan 1-2 cümle Türkçe yorum (emoji yok)
+2. satisfaction_score : 1.0-10.0 arası float
+3. strategic_warning  : Verilerden çıkan 1 cümle gözlemsel Türkçe not (emoji yok)
 
 ## Günün Pazar Koşulu
 - Olay          : {market_condition.event_name}
@@ -177,18 +157,13 @@ sayısal gerçeklere dayanarak 3 şey üretmek:
 - Kriz mi       : {market_condition.is_crisis}
 - Talep Çarpanı : x{market_condition.impact_multiplier:.3f}
 
-## Hesaplanan Satış Sonuçları (DEĞİŞTİRME — sadece yorumla)
+## Hesaplanan Satış Sonuçları (Değiştirme — yalnızca yorumla)
 {sales_text}
 
 ## Simülasyon Bağlamı
 - Gün                   : {step}
 - Kasa Bakiyesi         : {state_context.get('cash', 0):,.0f} TL
 - Geçmiş Ort. Memnuniyet: {state_context.get('prev_avg_satisfaction', 7.0):.1f}
-
-## Yorum Kuralları
-- Memnuniyet hesapla: Fiyat artışı → düşür | Stok tükenmesi → düşür | Kriz → düşür | Reklam → hafif artır
-- customer_feedback müşteri ağzından, doğal Türkçe olsun
-- strategic_warning emir vermek yerine gözlemsel olsun (ör. "Reklam bütçesi düşük seyretti, talep potansiyeli tam kullanılamadı.")
 
 Sadece geçerli JSON döndür:
 {{
@@ -199,16 +174,14 @@ Sadece geçerli JSON döndür:
 
 
 # ---------------------------------------------------------------------------
-# Fallback (Çevrimdışı / API Hatası Durumunda Kural Tabanlı Yorum)
+# Fallback
 # ---------------------------------------------------------------------------
 
 def _build_fallback_enrichment(
     sales_data: List[Dict],
     market: MarketCondition,
 ) -> Dict:
-    avg_price_change = (
-        sum(s["price_change_pct"] for s in sales_data) / len(sales_data)
-    )
+    avg_price_change = sum(s["price_change_pct"] for s in sales_data) / len(sales_data)
     any_stockout = any(s["stock_remaining"] == 0 for s in sales_data)
     avg_ad = sum(s["ad_budget_TL"] for s in sales_data) / len(sales_data)
 
@@ -236,20 +209,20 @@ def _build_fallback_enrichment(
             "ancak ihtiyacımız olan ürünleri temin ettik."
         )
     elif avg_price_change > 15:
-        feedback = "Fiyatlardaki artış alım kararımızı zorladı, sepet miktarını düşürdük."
+        feedback = "Fiyatlardaki artış alım kararımızı zorladı, sipariş miktarını düşürdük."
     elif any_stockout:
-        feedback = "Bazı ürünlerde stoklar çabuk tükendiği için siparişimizin tamamını karşılayamadık."
+        feedback = "Stok erken tükendiği için talebin tamamını karşılayamadık."
     else:
         feedback = "Fiyat ve stok dengesi beklediğimiz seviyedeydi, sipariş süreci sorunsuz ilerledi."
 
     if any_stockout:
-        warning = "Stok tükenen ürünler nedeniyle ek satış fırsatı kaçırıldı."
+        warning = "Stok tükenmesi nedeniyle ek satış fırsatı kaçırıldı."
     elif avg_price_change > 15:
         warning = "Fiyat artışı eşiği aştı, talep çarpanında belirgin baskı oluştu."
     elif market.is_crisis:
-        warning = "Yüksek pazar riski nedeniyle talep dalgalı seyretti, nakit tamponu kritik önemde."
+        warning = "Yüksek pazar riski nedeniyle talep dalgalı seyretti, nakit tamponu önem kazandı."
     elif avg_ad < 500:
-        warning = "Reklam bütçesi düşük seyretti, talep potansiyeli sınırlı kullanıldı."
+        warning = "Reklam bütçesi düşük seyretti, ek talep potansiyeli sınırlı kullanıldı."
     else:
         warning = "Satış dengesi korundu; kârlılık ve stok yenileme hızı birlikte takip edilmeli."
 
@@ -265,10 +238,6 @@ def _build_fallback_enrichment(
 # ---------------------------------------------------------------------------
 
 def _call_llm_for_customer(prompt: str) -> Tuple[Optional[Dict], Optional[str]]:
-    """
-    Groq API'yi çağırır, JSON yanıtı doğrular.
-    Returns: (parsed_data, error_reason)
-    """
     api_key = os.getenv("GROQ_API_KEY", "").strip()
     if not api_key:
         return None, "no_api_key"
@@ -288,9 +257,9 @@ def _call_llm_for_customer(prompt: str) -> Tuple[Optional[Dict], Optional[str]]:
                     {
                         "role": "system",
                         "content": (
-                            "Sen bir B2B e-ticaret simülasyonunda müşterileri temsil eden bir ajansın. "
-                            "Satış verilerine ve pazar durumuna göre gerçekçi müşteri geri bildirimleri "
-                            "ve memnuniyet skorları üretirsin. Yalnızca geçerli JSON döndür."
+                            "Sen küçük bir doğal ürün atölyesinin müşteri davranışlarını "
+                            "yorumlayan bir analistsin. Emojisiz, doğal Türkçe ve yalnızca "
+                            "geçerli JSON döndür."
                         ),
                     },
                     {"role": "user", "content": prompt},
@@ -340,7 +309,7 @@ def _call_llm_for_customer(prompt: str) -> Tuple[Optional[Dict], Optional[str]]:
 
 
 # ---------------------------------------------------------------------------
-# State Sync (Pydantic uyumlu)
+# State Sync
 # ---------------------------------------------------------------------------
 
 def state_sync(
@@ -348,7 +317,6 @@ def state_sync(
     sales_data: List[Dict],
     enrichment: Dict,
 ) -> SimulationState:
-    """Satış verilerini ve LLM/fallback zenginleştirmesini SimulationState'e yazar."""
     sales_map = {s["name"]: s for s in sales_data}
     updated_prods = []
     total_rev = 0.0
@@ -395,16 +363,16 @@ def state_sync(
     )
 
     new_state.log_event(
-        f"🛒 Müşteri Ajanı → Satış: {sum(s['units_sold'] for s in sales_data)} adet | "
+        f"Müşteri Ajanı -> Satış: {sum(s['units_sold'] for s in sales_data)} adet | "
         f"+{total_rev:,.0f} TL | "
         f"Memnuniyet: {enrichment.get('satisfaction_score', 0):.1f} | "
-        f"⚠ {enrichment.get('strategic_warning', '')}"
+        f"Not: {enrichment.get('strategic_warning', '')}"
     )
     return new_state
 
 
 # ---------------------------------------------------------------------------
-# RUN — Ana Ajan Orkestratörü
+# RUN
 # ---------------------------------------------------------------------------
 
 def run(
@@ -412,20 +380,8 @@ def run(
     reference_prices: Optional[Dict[str, float]] = None,
     llm_enabled: bool = True,
 ) -> Tuple[SimulationState, Dict]:
-    """
-    Müşteri ajanını bir tur için çalıştırır.
-
-    Returns:
-        (updated_state, enrichment_dict)
-        enrichment_dict her zaman aynı JSON sözleşmesi alanlarını içerir:
-        {
-            "customer_feedback", "satisfaction_score", "strategic_warning",
-            "engine" ("AI" | "FALLBACK"), "fallback_reason",
-            "total_units_sold", "total_revenue", "sales_details"
-        }
-    """
     if state.current_market_condition is None:
-        state.log_event("⚠️ Müşteri Ajanı: Pazar koşulu henüz belirlenmemiş.")
+        state.log_event("Müşteri Ajanı: Pazar koşulu henüz belirlenmemiş.")
         return state, {
             "customer_feedback": "Pazar koşulu belirlenmediği için müşteri değerlendirmesi yapılamadı.",
             "satisfaction_score": 5.0,
@@ -440,36 +396,38 @@ def run(
     market = state.current_market_condition
     ref_prices = reference_prices or {p.name: p.price for p in state.products}
     budget_pressure = state.step / max(1, state.max_steps)
+    single_product_mode = len(state.products) == 1
 
     sales_data: List[Dict] = []
     decision_logs: List[str] = []
 
-    # ── Adım 1: Kural Motoru — Sayısal Hesaplar ──────────────────────────────
     for product in state.products:
-        will_buy = purchase_decision(product, market, budget_pressure)
-
-        if not will_buy:
-            decision_logs.append(f"   ↩ {product.name}: müşteri segmenti bu tur vazgeçti.")
-            continue
+        # Tek ürün modunda rastgele tam-sıfır satış vetosu uygulanmaz;
+        # kriz etkisi market_mult üzerinden kesintisiz yansır.
+        if not single_product_mode:
+            will_buy = purchase_decision(product, market, budget_pressure)
+            if not will_buy:
+                decision_logs.append(f"  {product.name}: müşteri segmenti bu tur vazgeçti.")
+                continue
 
         units_sold, revenue, ctx = calculate_demand(product, market, ref_prices)
 
         if units_sold > 0:
             sales_data.append({"name": product.name, **ctx})
-            decision_logs.append(f"   ✅ {product.name}: {units_sold} adet → {revenue:,.0f} TL")
+            decision_logs.append(f"  {product.name}: {units_sold} adet -> {revenue:,.0f} TL")
         else:
-            decision_logs.append(f"   ⚪ {product.name}: talep hesaplandı ama satış sıfır.")
+            decision_logs.append(f"  {product.name}: talep hesaplandı ama satış sıfır.")
 
-    state.log_event(f"🧠 Müşteri Ajanı karar matrisi (Gün {state.step}):")
+    state.log_event(f"Müşteri Ajanı karar matrisi (Gün {state.step}):")
     for line in decision_logs:
         state.log_event(line)
 
-    # ── Adım 2: LLM Katmanı / Kural Tabanlı Fallback ─────────────────────────
     total_units_sold = sum(s["units_sold"] for s in sales_data)
     total_revenue = round(sum(s["revenue_TL"] for s in sales_data), 2)
 
     if sales_data:
         state_context = {
+            "category": state.category or "",
             "cash": state.current_cash,
             "prev_avg_satisfaction": (
                 sum(p.satisfaction for p in state.products) / max(len(state.products), 1)
@@ -492,8 +450,7 @@ def run(
                 "sales_details": sales_data,
             }
             state.log_event(
-                f"🤖 LLM Enrichment: Memnuniyet {llm_result['satisfaction_score']:.1f} | "
-                f"{llm_result['strategic_warning'][:60]}..."
+                f"LLM Enrichment: Memnuniyet {llm_result['satisfaction_score']:.1f}"
             )
         else:
             fallback_data = _build_fallback_enrichment(sales_data, market)
@@ -506,7 +463,7 @@ def run(
                 "sales_details": sales_data,
             }
             state.log_event(
-                f"🤖 Fallback Motoru ({error_reason}): Memnuniyet {fallback_data['satisfaction_score']:.1f}"
+                f"Fallback Motoru ({error_reason}): Memnuniyet {fallback_data['satisfaction_score']:.1f}"
             )
     else:
         enrichment = {
@@ -519,9 +476,8 @@ def run(
             "total_revenue": 0.0,
             "sales_details": [],
         }
-        state.log_event("📭 Bu turda hiçbir ürün satılmadı.")
+        state.log_event("Bu turda hiçbir ürün satılmadı.")
 
-    # ── Adım 3: State Güncelle ────────────────────────────────────────────────
     if sales_data:
         state = state_sync(state, sales_data, enrichment)
     else:
@@ -531,18 +487,10 @@ def run(
     return state, enrichment
 
 
-# ---------------------------------------------------------------------------
-# Terminal Testi
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    import inspect
-
     logging.basicConfig(level=logging.INFO, format="%(levelname)s | %(message)s")
-
     if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-
     try:
         from dotenv import load_dotenv
         load_dotenv()
@@ -551,48 +499,21 @@ if __name__ == "__main__":
 
     from core.game_state import init_state
 
-    try:
-        from agents.market_agent import MarketAgent
-        _has_llm_param = "llm_enabled" in inspect.signature(MarketAgent.__init__).parameters
-    except Exception:
-        MarketAgent = None
-        _has_llm_param = False
-
-    print("\n>>> Müşteri Ajanı LLM Terminal Testi Başlatılıyor...\n")
-
-    test_state = init_state()
-
-    if MarketAgent is not None:
-        if _has_llm_param:
-            market_agent = MarketAgent(llm_enabled=True)
-            condition = market_agent.generate(step=1, context={"cash": test_state.current_cash})
-        else:
-            market_agent = MarketAgent()
-            condition = market_agent.generate(step=1)
-        test_state = test_state.model_copy(update={"current_market_condition": condition})
-        print(f"[PAZAR] {condition.event_name} | Risk: {condition.risk_score} | x{condition.impact_multiplier}")
-    else:
-        condition = MarketCondition(
-            event_name="Test Koşulu",
-            description="Terminal testi için oluşturulmuş sahte pazar koşulu.",
-            risk_score=3.0,
-            impact_multiplier=1.0,
-            affected_products=[],
-            is_crisis=False,
-        )
-        test_state = test_state.model_copy(update={"current_market_condition": condition})
-        print("[PAZAR] MarketAgent yüklenemedi — sahte koşul kullanılıyor.")
-
+    print("\n>>> Müşteri Ajanı Tek Kategori Testi\n")
+    test_state = init_state(products=[{"name": "Soya Mum", "price": 300.0, "stock_count": 60, "cost_ratio": 0.55}])
+    test_state = test_state.model_copy(
+        update={
+            "category": "Soya Mum",
+            "current_market_condition": MarketCondition(
+                event_name="Test Koşulu",
+                description="Tek kategori terminal testi.",
+                risk_score=3.0,
+                impact_multiplier=1.0,
+                affected_products=["Soya Mum"],
+                is_crisis=False,
+            ),
+        }
+    )
     test_state, test_enrichment = run(test_state, llm_enabled=True)
-
-    print("\n[SONUÇ]")
-    print(f"  Motor          : {test_enrichment['engine']} ({test_enrichment['fallback_reason']})")
-    print(f"  Kasa           : {test_state.current_cash:,.0f} TL")
-    print(f"  Toplam Satış   : {test_enrichment['total_units_sold']} adet | {test_enrichment['total_revenue']:,.2f} TL")
-    print(f"  Feedback       : {test_enrichment['customer_feedback']}")
-    print(f"  Memnuniyet     : {test_enrichment['satisfaction_score']}")
-    print(f"  Uyarı          : {test_enrichment['strategic_warning']}")
-    for p in test_state.products:
-        print(f"  {p.name:<30} → Satılan: {p.units_sold} | Kalan: {p.stock_count}")
-
-    print("\n[OK] CustomerAgent testi tamamlandı.\n")
+    print(f"Motor: {test_enrichment['engine']} | Satış: {test_enrichment['total_units_sold']} adet | {test_enrichment['total_revenue']:,.2f} TL")
+    print(f"Feedback: {test_enrichment['customer_feedback']}")

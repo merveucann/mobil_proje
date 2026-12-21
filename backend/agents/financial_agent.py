@@ -1,34 +1,12 @@
 """
 agents/financial_agent.py
 =========================
-Stratejik Risk Simülasyonu — Finansal Denetçi Ajanı (FastAPI & LLM Uyumlu)
-
-İki katmanlı mimari:
-1. Kural motoru: Deterministik finansal hesaplar (burn rate, iflas riski, uyarılar)
-2. LLM katmanı:
-   a. Her tur sonu → Kısa "Finansal Yorum" (2-3 cümle anlık analiz)
-   b. Oyun sonu    → Tam "AI Karnesi" (arkeotip, değerlendirme, not, rozetler)
-
-Groq API yanıt vermezse veya anahtar yoksa HTTP 500 üretmeden kural tabanlı
-dinamik fallback devreye girer.
-
-Kullanım:
-    from agents.financial_agent import run, run_with_meta
-    from agents.financial_agent import generate_ai_scorecard, generate_ai_scorecard_with_meta
-
-    # Her tur (yalnızca SimulationState döner — tuple riski yok):
-    state = run(state)
-
-    # FastAPI'de motor bilgisiyle birlikte:
-    state, meta = run_with_meta(state)
-
-    # Oyun sonu karne:
-    scorecard_md = generate_ai_scorecard(state, history_df)
-    scorecard_payload = generate_ai_scorecard_with_meta(state, history_df)
+Stratejik Risk Simülasyonu — Finansal Denetçi Ajanı (Bütçe Ölçekli & Emojisiz)
 """
 
 from __future__ import annotations
 
+from decimal import Decimal, ROUND_HALF_UP
 import json
 import logging
 import os
@@ -39,7 +17,6 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from groq import Groq
 
-# Dosya doğrudan "python agents/financial_agent.py" ile çalıştırılırsa kök dizini ekle
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -48,13 +25,17 @@ from core.models import FinancialSnapshot, SimulationState
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Sabitler (Orijinal Değerler Korundu)
+# Sabitler
 # ---------------------------------------------------------------------------
 
 FIXED_COST_PER_STEP: float = 3_500.0
+SINGLE_FIXED_COST_RATE: float = 0.012
+MULTI_FIXED_COST_RATE: float = 0.035
+MIN_SINGLE_FIXED_COST: float = 100.0
+MIN_MULTI_FIXED_COST: float = 250.0
+
 HOLDING_COST_RATE: float = 0.01
 CRITICAL_CASH_THRESHOLD: float = 500.0
-WARNING_CASH_THRESHOLD: float = 2_000.0
 RISK_HIGH: float = 75.0
 RISK_MEDIUM: float = 40.0
 
@@ -68,13 +49,51 @@ LLM_RETRY_DELAY_SECONDS: float = 0.8
 
 
 # ---------------------------------------------------------------------------
-# Kural Motoru (Orijinal Formüller Korundu)
+# Format & Profil Yardımcıları
+# ---------------------------------------------------------------------------
+
+def _round_half_up(value: float) -> int:
+    return int(Decimal(str(value)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def _fmt_tl(value: float) -> str:
+    rounded = _round_half_up(value)
+    sign = "-" if rounded < 0 else ""
+    return f"{sign}{abs(rounded):,}".replace(",", ".") + " TL"
+
+
+def _fmt_pct(value: float, digits: int = 1) -> str:
+    return f"{value:.{digits}f}".replace(".", ",")
+
+
+def _get_step_offset(state: SimulationState) -> int:
+    history = state.financial_history or []
+    if history and history[0].step == 0:
+        return 1
+    return 0
+
+
+def _calculate_fixed_cost(state: SimulationState) -> float:
+    budget = max(state.total_budget, 0.0)
+    if len(state.products) == 1:
+        scaled = budget * SINGLE_FIXED_COST_RATE
+        return round(max(MIN_SINGLE_FIXED_COST, min(FIXED_COST_PER_STEP, scaled)), 2)
+    scaled = budget * MULTI_FIXED_COST_RATE
+    return round(max(MIN_MULTI_FIXED_COST, min(FIXED_COST_PER_STEP, scaled)), 2)
+
+
+# ---------------------------------------------------------------------------
+# Kural Motoru
 # ---------------------------------------------------------------------------
 
 def calculate_burn_rate(state: SimulationState) -> Tuple[float, float, float, float]:
     """Toplam maliyet yükünü hesaplar: (toplam_burn, sabit, holding, reklam)."""
-    fixed_cost = FIXED_COST_PER_STEP
-    holding_cost = sum(p.stock_count * p.price * HOLDING_COST_RATE for p in state.products)
+    fixed_cost = _calculate_fixed_cost(state)
+    ref_prices = state.reference_prices or {}
+    holding_cost = sum(
+        p.stock_count * ref_prices.get(p.name, p.price) * HOLDING_COST_RATE
+        for p in state.products
+    )
     marketing_cost = state.turn_marketing_cost
     total_burn = fixed_cost + holding_cost + marketing_cost
     return (
@@ -87,16 +106,16 @@ def calculate_burn_rate(state: SimulationState) -> Tuple[float, float, float, fl
 
 def _get_metaphor(risk_level: str) -> str:
     return {
-        "Düşük": "Yüksek Operasyonel Verimlilik ✅",
-        "Orta": "Nakit Dengesi İzlenmeli ⚖️",
-        "Yüksek": "Likidite Riski Belirgin ⚠️",
-        "Kritik": "Acil Finansal Müdahale Gerekli! 🚨",
-    }.get(risk_level, "Durum Analiz Ediliyor")
+        "Düşük": "Yüksek operasyonel verimlilik",
+        "Orta": "Nakit dengesi izlenmeli",
+        "Yüksek": "Likidite riski belirgin",
+        "Kritik": "Acil nakit koruması gerekli",
+    }.get(risk_level, "Durum analiz ediliyor")
 
 
 def assess_bankruptcy_risk(state: SimulationState, burn_rate: float) -> Tuple[float, str]:
     score = 0.0
-    cash_ratio = state.current_cash / max(state.total_budget, 1.0)
+    cash_ratio = max(state.current_cash, 0.0) / max(state.total_budget, 1.0)
 
     if cash_ratio < 0.05:
         score += 40.0
@@ -140,11 +159,11 @@ def assess_bankruptcy_risk(state: SimulationState, burn_rate: float) -> Tuple[fl
 def _build_warnings(state: SimulationState, burn_rate: float, risk_score: float) -> List[str]:
     warnings: List[str] = []
     if state.current_cash <= CRITICAL_CASH_THRESHOLD:
-        warnings.append(f"KRİTİK: Kasa ({state.current_cash:,.0f} TL) boşalmak üzere!")
+        warnings.append(f"Kasa kritik eşiğin altına indi ({_fmt_tl(max(state.current_cash, 0.0))}).")
     if burn_rate > 0 and state.current_cash < burn_rate * 2:
-        warnings.append("Burn rate kasayı 2 turdan kısa sürede bitirebilir.")
+        warnings.append("Günlük gider temposu mevcut kasayı 2 turdan kısa sürede eritebilir.")
     if risk_score >= 85.0:
-        warnings.append("İflas riski kritik seviyede!")
+        warnings.append("İflas riski kritik seviyede.")
     for p in state.products:
         if p.stock_count == 0:
             warnings.append(f"'{p.name}' stoku tükendi.")
@@ -153,14 +172,14 @@ def _build_warnings(state: SimulationState, burn_rate: float, risk_score: float)
 
 def _build_recommendation(state: SimulationState, snapshot: FinancialSnapshot) -> str:
     if snapshot.risk_level in ("Kritik", "Yüksek"):
-        return "Acil nakit koruması: Reklamları kısın ve stok alımını durdurun."
+        return "Reklam ve stok alımını geçici olarak durdurup nakit rezervini koruyun."
     if snapshot.risk_level == "Orta":
-        return "Nakit rezervini koruyun, marjınızı artıracak fiyat hamleleri yapın."
-    return "Durum sağlıklı. Stratejik büyüme yatırımları yapılabilir."
+        return "Maliyetin üzerinde fiyatlama yapın ve sabit gider karşılama oranını izleyin."
+    return "Nakit dengesi sağlıklı. Kârlı satış temposunu koruyabilirsiniz."
 
 
 # ---------------------------------------------------------------------------
-# Ortak Groq LLM Çağrı Yardımcısı
+# Groq LLM Yardımcısı
 # ---------------------------------------------------------------------------
 
 def _call_groq_text(
@@ -170,10 +189,6 @@ def _call_groq_text(
     timeout_seconds: float,
     temperature: float = 0.7,
 ) -> Tuple[Optional[str], Optional[str]]:
-    """
-    Groq API'den düz metin veya markdown yanıt alır.
-    Returns: (content, error_reason)
-    """
     api_key = os.getenv("GROQ_API_KEY", "").strip()
     if not api_key:
         return None, "no_api_key"
@@ -219,34 +234,46 @@ def _call_groq_text(
 # LLM — A: Anlık Tur Yorumu
 # ---------------------------------------------------------------------------
 
-def _build_turn_commentary_prompt(state: SimulationState, snapshot: FinancialSnapshot) -> str:
-    """Her tur sonunda gösterilecek kısa LLM yorumu için prompt."""
+def _build_turn_commentary_prompt(
+    state: SimulationState,
+    snapshot: FinancialSnapshot,
+) -> str:
+    ref_prices = state.reference_prices or {}
     products_text = "\n".join(
-        f"  - {p.name}: {p.units_sold} adet satıldı, stok: {p.stock_count}, "
-        f"memnuniyet: {p.satisfaction:.1f}"
+        f"  - {p.name}: {p.units_sold} adet satıldı, satış fiyatı {_fmt_tl(p.price)}, "
+        f"birim maliyet {_fmt_tl(ref_prices.get(p.name, p.price) * p.cost_ratio)}, "
+        f"kalan stok: {p.stock_count}, memnuniyet: {p.satisfaction:.1f}"
         for p in state.products
     )
     end_cash = max(snapshot.cash_balance, 0.0)
+    category_label = state.category or "Doğal ev kokusu ve bakım atölyesi"
+    day_cash_flow = (
+        snapshot.total_revenue
+        - snapshot.burn_rate
+        - snapshot.marketing_cost
+        - snapshot.inventory_cost
+    )
 
-    return f"""Sen bir B2B e-ticaret simülasyonunun Finansal Danışmanısın.
-Aşağıdaki tur verilerini tek paragrafta (2-3 cümle) yorumla.
+    return f"""Sen "{category_label}" odaklı küçük bir atölyenin finansal danışmanısın.
+Aşağıdaki tur verilerini tek paragrafta (2 kısa cümle) değerlendir.
 
-## Tur Verileri (Gün {state.step}/{state.max_steps})
-- Kasa (Tur Sonu) : {end_cash:,.0f} TL
-- Operasyonel Burn: {snapshot.burn_rate:,.0f} TL/tur
-- Risk Seviyesi   : {snapshot.risk_level}
-- Net Kâr         : {snapshot.net_profit:,.0f} TL
-- İflas Riski     : %{snapshot.bankruptcy_risk:.0f}
-- Uyarılar        : {" | ".join(snapshot.warnings) if snapshot.warnings else "Yok"}
+## Tur Verileri (Gün {snapshot.step}/{state.max_steps})
+- Satış Geliri     : {_fmt_tl(snapshot.total_revenue)}
+- Stok Alımı       : {_fmt_tl(snapshot.inventory_cost)}
+- Reklam Gideri    : {_fmt_tl(snapshot.marketing_cost)}
+- Sabit + Depolama : {_fmt_tl(snapshot.burn_rate)}
+- Günlük Net Akış  : {_fmt_tl(day_cash_flow)}
+- Tur Sonu Kasa    : {_fmt_tl(end_cash)}
+- Risk Seviyesi    : {snapshot.risk_level} (%{snapshot.bankruptcy_risk:.0f})
+- Uyarılar         : {" | ".join(snapshot.warnings) if snapshot.warnings else "Yok"}
 
 ## Ürün Durumları
 {products_text}
 
 ## Kurallar
-- 2-3 cümle, Türkçe, finansal danışman sesi
-- Sayıları tekrar etme — içgörü üret
-- Risk yüksekse uyarıcı ton, düşükse motive edici ton
-- Sadece düz metin döndür, JSON yok, markdown yok
+- 2 kısa cümle, doğal ve sade Türkçe, analitik danışman tonu.
+- Kasa düştüyse bunun asıl nedenini (zararına fiyat, stok alımı, reklam veya sabit gider) net belirt.
+- Emoji, hayvan lakabı, JSON veya markdown kullanma; yalnızca düz metin döndür.
 
 Yorumunu yaz:"""
 
@@ -256,15 +283,17 @@ def _get_turn_commentary(
     snapshot: FinancialSnapshot,
     llm_enabled: bool = True,
 ) -> Tuple[str, str, Optional[str]]:
-    """
-    Her tur için LLM'den kısa yorum alır; hata veya kapalı modda fallback döner.
-    Returns: (commentary_text, engine, fallback_reason)
-    """
     end_cash = max(snapshot.cash_balance, 0.0)
+    day_cash_flow = (
+        snapshot.total_revenue
+        - snapshot.burn_rate
+        - snapshot.marketing_cost
+        - snapshot.inventory_cost
+    )
     fallback_text = (
-        f"{snapshot.risk_level} risk seviyesinde operasyon sürdürüldü. "
-        f"Burn rate {snapshot.burn_rate:,.0f} TL, kasa durumu: {end_cash:,.0f} TL. "
-        f"Öneri: {_build_recommendation(state, snapshot)}"
+        f"Gün {snapshot.step} sonunda nakit akışı {_fmt_tl(day_cash_flow)}, "
+        f"kasa {_fmt_tl(end_cash)} ({snapshot.risk_level} risk). "
+        f"{_build_recommendation(state, snapshot)}"
     )
 
     if not llm_enabled:
@@ -273,13 +302,13 @@ def _get_turn_commentary(
     prompt = _build_turn_commentary_prompt(state, snapshot)
     content, error_reason = _call_groq_text(
         system_prompt=(
-            "Sen bir B2B stres testi simülasyonunda şirketin mali denetçisisin (CFO). "
-            "Tur sonlarındaki finansal durumu inceleyip Türkçe, gerçekçi ve yapıcı tavsiyeler verirsin."
+            "Sen küçük bir doğal ürün atölyesinin mali denetçisisin. "
+            "Emojisiz, sade, sayısal gerçeklerle uyumlu Türkçe tavsiyeler verirsin."
         ),
         user_prompt=prompt,
         max_tokens=LLM_TURN_MAX_TOKENS,
         timeout_seconds=LLM_TURN_TIMEOUT_SECONDS,
-        temperature=0.7,
+        temperature=0.6,
     )
 
     if content:
@@ -288,14 +317,10 @@ def _get_turn_commentary(
 
 
 # ---------------------------------------------------------------------------
-# Geçmiş Veri & Derecelendirme Yardımcıları (Pandas Zorunlu Değil)
+# Geçmiş Veri & Derecelendirme Yardımcıları
 # ---------------------------------------------------------------------------
 
 def _history_to_text(history_df: Any, state: SimulationState) -> Tuple[str, int]:
-    """
-    DataFrame, list[dict] veya None kabul ederek LLM'e uygun tablo metni üretir.
-    Returns: (table_text, total_days)
-    """
     if history_df is not None:
         if hasattr(history_df, "to_markdown") and hasattr(history_df, "to_string"):
             total_days = len(history_df)
@@ -307,21 +332,25 @@ def _history_to_text(history_df: Any, state: SimulationState) -> Tuple[str, int]
         elif isinstance(history_df, list) and history_df:
             return json.dumps(history_df, ensure_ascii=False, indent=2), len(history_df)
 
-    # history_df boşsa veya verilmediyse state.financial_history üzerinden tablo üret
-    if state.financial_history:
+    history = state.financial_history or []
+    if history:
+        offset = _get_step_offset(state)
         rows = [
             {
-                "gun": s.step,
-                "kasa_tl": round(max(s.cash_balance, 0.0), 2),
-                "net_kar_tl": round(s.net_profit, 2),
+                "gun": s.step + offset,
+                "kasa_tl": _round_half_up(max(s.cash_balance, 0.0)),
                 "satis_adet": s.total_sales_units,
-                "ciro_tl": round(s.total_revenue, 2),
-                "burn_tl": round(s.burn_rate, 2),
-                "reklam_tl": round(s.marketing_cost, 2),
+                "gelir_tl": _round_half_up(s.total_revenue),
+                "stok_alimi_tl": _round_half_up(s.inventory_cost),
+                "reklam_tl": _round_half_up(s.marketing_cost),
+                "sabit_ve_depo_tl": _round_half_up(s.burn_rate),
+                "gunluk_net_tl": _round_half_up(
+                    s.total_revenue - s.burn_rate - s.marketing_cost - s.inventory_cost
+                ),
                 "iflas_riski": round(s.bankruptcy_risk, 1),
                 "risk_seviyesi": s.risk_level,
             }
-            for s in state.financial_history
+            for s in history
         ]
         return json.dumps(rows, ensure_ascii=False, indent=2), len(rows)
 
@@ -329,7 +358,6 @@ def _history_to_text(history_df: Any, state: SimulationState) -> Tuple[str, int]
 
 
 def _compute_cumulative_sales_by_product(state: SimulationState) -> Dict[str, int]:
-    """financial_history içinden ürün bazında toplam satış adetlerini toplar."""
     totals: Dict[str, int] = {p.name: 0 for p in state.products}
     if state.financial_history:
         has_breakdown = False
@@ -345,44 +373,47 @@ def _compute_cumulative_sales_by_product(state: SimulationState) -> Dict[str, in
 
 
 def _compute_rule_based_grade(state: SimulationState) -> Tuple[str, str, float]:
-    """Returns: (grade, archetype, cash_change_pct)"""
     initial_budget = max(state.total_budget, 1.0)
-    cash_change_pct = round(((state.current_cash - state.total_budget) / initial_budget) * 100, 1)
+    final_cash = max(state.current_cash, 0.0)
+    cash_change_pct = round(((final_cash - initial_budget) / initial_budget) * 100.0, 1)
 
-    if state.bankruptcy:
+    if state.bankruptcy or final_cash <= 0:
         grade = "F"
     elif cash_change_pct >= 50:
         grade = "A+"
-    elif cash_change_pct >= 25:
+    elif cash_change_pct >= 20:
         grade = "A"
     elif cash_change_pct >= 5:
         grade = "B"
-    elif cash_change_pct >= -15:
+    elif cash_change_pct >= -10:
         grade = "C"
     else:
         grade = "D"
 
     history = state.financial_history or []
-    avg_risk = (
-        sum(s.bankruptcy_risk for s in history) / len(history) if history else 50.0
+    avg_sat = (
+        sum(p.satisfaction for p in state.products) / len(state.products)
+        if state.products
+        else 7.0
     )
 
-    if avg_risk >= 65.0:
-        archetype = "🦁 Cesur Riskçi"
-    elif avg_risk <= 25.0 and cash_change_pct >= 0:
-        archetype = "🐢 Tutucu Koruyucu"
-    elif cash_change_pct >= 20.0:
-        archetype = "🦊 Fırsatçı Taktisyen"
-    elif cash_change_pct >= 0:
-        archetype = "🦅 Dengeli Stratejist"
+    if state.bankruptcy or final_cash <= 0:
+        profile = "Yüksek Likidite Riski"
+    elif cash_change_pct >= 20.0 and avg_sat >= 7.0:
+        profile = "Büyüme Odaklı Yönetim"
+    elif cash_change_pct >= 0.0 and avg_sat >= 7.0:
+        profile = "Dengeli Nakit Yönetimi"
+    elif cash_change_pct >= 0.0:
+        profile = "Temkinli Yönetim"
+    elif cash_change_pct >= -20.0:
+        profile = "Maliyet Baskısı Altında"
     else:
-        archetype = "🐘 Yavaş Büyüyen"
+        profile = "Yüksek Sermaye Kaybı"
 
-    return grade, archetype, cash_change_pct
+    return grade, profile, cash_change_pct
 
 
 def _extract_grade(report_markdown: str, default_grade: str) -> str:
-    """LLM çıktısındaki 'Final Notu' bölümünden harf notunu güvenli biçimde ayıklar."""
     marker = "Final Notu"
     idx = report_markdown.find(marker)
     snippet = report_markdown[idx + len(marker) :] if idx != -1 else report_markdown[-200:]
@@ -394,163 +425,134 @@ def _extract_grade(report_markdown: str, default_grade: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# LLM — B: Oyun Sonu AI Karnesi
+# LLM — B: Oyun Sonu Performans Raporu
 # ---------------------------------------------------------------------------
 
 def _build_scorecard_prompt(state: SimulationState, history_df: Any) -> str:
-    """Simülasyon geçmişini ve final metriklerini alarak AI Karnesi prompt'u üretir."""
     table_text, total_days = _history_to_text(history_df, state)
-    final_cash = state.current_cash
-    initial_budget = state.total_budget
-    cash_change_pct = ((final_cash - initial_budget) / max(initial_budget, 1.0)) * 100
-    bankrupt = state.bankruptcy
+    final_cash = max(state.current_cash, 0.0)
+    initial_budget = max(state.total_budget, 1.0)
+    cash_change_pct = ((final_cash - initial_budget) / initial_budget) * 100.0
+    bankrupt = state.bankruptcy or final_cash <= 0
+    ref_prices = state.reference_prices or {}
 
     cumulative_sales = _compute_cumulative_sales_by_product(state)
     prod_summary = "\n".join(
         f"  - {p.name}: Toplam Satış {cumulative_sales.get(p.name, 0)} adet, "
-        f"Kalan Stok {p.stock_count}, Final Memnuniyet {p.satisfaction:.1f}"
+        f"Sabit Toptan Maliyet {_fmt_tl(ref_prices.get(p.name, p.price) * p.cost_ratio)}, "
+        f"Son Satış Fiyatı {_fmt_tl(p.price)}, Kalan Stok {p.stock_count}, "
+        f"Final Memnuniyet {p.satisfaction:.1f}/10"
         for p in state.products
     )
 
-    return f"""Sen deneyimli bir B2B e-ticaret finansal danışmanısın.
-Aşağıdaki {total_days} günlük simülasyon verisini derinlemesine analiz et ve
-profesyonel bir "Yapay Zeka Karnesi" hazırla.
+    return f"""Sen deneyimli bir e-ticaret mali danışmanısın.
+Aşağıdaki {total_days} günlük simülasyon verisini nesnel olarak analiz et ve sade bir "Performans Raporu" hazırla.
 
 ## Simülasyon Özeti
-- Başlangıç Bütçesi : {initial_budget:,.0f} TL
-- Final Kasa        : {final_cash:,.0f} TL ({cash_change_pct:+.1f}%)
+- Başlangıç Bütçesi : {_fmt_tl(initial_budget)}
+- Final Kasa        : {_fmt_tl(final_cash)} ({_fmt_pct(cash_change_pct, 1)}%)
 - Toplam Gün        : {total_days}
-- İflas             : {"EVET ❌" if bankrupt else "HAYIR ✅"}
+- İflas             : {"EVET" if bankrupt else "HAYIR"}
 - Kategori          : {getattr(state, 'category', 'Bilinmiyor')}
 
 ## Ürün Performansı
 {prod_summary}
 
-## {total_days} Günlük Detaylı Veri Tablosu
+## {total_days} Günlük Nakit Akışı Tablosu
 {table_text}
 
 ---
 
-## Karnenin Bölümleri (Aşağıdaki formatı TAM olarak uygula)
+## Rapor Bölümleri (Bu başlıkları kullan; metinde hiçbir emoji ve oyunsu lakap kullanma)
 
-### 🏷️ İş İnsanı Arketipi
-Kullanıcının {total_days} günlük karar örüntüsüne göre şu arketiplerden birini seç ve 2 cümleyle neden seçtiğini açıkla:
-- 🦁 Cesur Riskçi | 🐢 Tutucu Koruyucu | 🦊 Fırsatçı Taktisyen | 🐘 Yavaş Büyüyen | 🦅 Dengeli Stratejist
+### Yönetim Profili
+Kısa 2 cümleyle nakit disiplini, fiyatlama ve stok yönetimi tarzını nesnel özetle.
 
-### 📊 Genel Değerlendirme
-1 paragraf (4-5 cümle). {total_days} günün genel hikayesini anlat. Dramatik ama nesnel ol.
+### Genel Değerlendirme
+1 kısa paragraf (3-4 cümle). Dönemin neden kârla veya zararla kapandığını gerçek sayılara dayanarak açıkla.
 
-### ✅ En Başarılı 3 Hamle
-Her biri için: Gün numarası, ne yapıldı, neden başarılıydı, sayısal etkisi.
+### Öne Çıkan Doğru Hamleler
+En fazla 2-3 madde: gün numarası, yapılan hamle ve nakit etkisi.
 
-### ❌ 3 Kritik Hata
-Her biri için: Gün numarası, ne yapıldı, neden hataydı, alternatif ne olabilirdi, sayısal maliyeti.
+### Dikkat Gerektiren Kararlar
+En fazla 2-3 madde: maliyet altı fiyatlama, aşırı stok alımı, gereksiz reklam veya stok tükenmesi varsa gün numarasıyla belirt.
 
-### 📈 Fiyatlandırma Stratejisi Analizi
-2-3 paragraf. Fiyat kararları kriz günleriyle örtüşüyor muydu? Hangi fiyat aralığı en verimli çalıştı?
+### Fiyat, Stok ve Reklam Değerlendirmesi
+1 kısa paragraf. Reklam giderinin toplam ciroya oranını değerlendir; organik satışların tamamını reklama bağlama.
 
-### 📦 Stok Yönetimi Analizi
-2-3 paragraf. Stok tükenme günleri var mıydı? Fazla stok bağlandı mı? Optimal stok seviyesi ne olurdu?
+### Bir Sonraki Deneme İçin Öneriler
+3 somut, uygulanabilir madde.
 
-### 📣 Reklam Verimliliği Analizi
-2 paragraf. Her 1.000 TL reklamın ortalama kaç satış ürettiğini hesapla ve değerlendir.
-
-### 🎯 Bir Sonraki {total_days} Gün İçin 5 Stratejik Öneri
-Madde madde, kişiselleştirilmiş (kullanıcının hatalarına dayalı), somut ve uygulanabilir.
-
-### 🏅 Rozetler
-Aşağıdaki rozetlerden hak ettiklerini ver (her biri için kısa gerekçe):
-- 🏅 "Kriz Avcısı" | 🏅 "Demir Stok" | 🏅 "Reklam Dehası" | 🏅 "Hızlı Toparlanan"
-- ⚠️ "Panik Butonu" | ⚠️ "Stok Kumarbazı" | ⚠️ "Reklam İsrafçısı"
-
-### 📊 Final Notu
-Sadece bir satır: Not (A+ / A / B / C / D / F) ve 1 cümle gerekçe.
+### Final Notu
+Tek satır: Harf notu (A+ / A / B / C / D / F) ve 1 kısa cümle gerekçe.
 
 ---
-Raporu Türkçe, profesyonel ama samimi bir dille yaz. Genel tavsiye değil, BU kullanıcının BU verilerine özel analiz yap."""
+Raporu Türkçe, kurumsal ama sade bir dille yaz."""
 
 
 def _build_fallback_scorecard(state: SimulationState, history_df: Any) -> str:
-    """LLM kapalıyken veya API hatasında gerçek simülasyon metrikleriyle karne üretir."""
     _, total_days = _history_to_text(history_df, state)
-    grade, archetype, cash_change_pct = _compute_rule_based_grade(state)
+    grade, profile, cash_change_pct = _compute_rule_based_grade(state)
     history = state.financial_history or []
+    offset = _get_step_offset(state)
 
     total_sales = sum(s.total_sales_units for s in history)
     total_revenue = sum(s.total_revenue for s in history)
     total_marketing = sum(s.marketing_cost for s in history)
+    total_inventory = sum(s.inventory_cost for s in history)
     total_fixed = sum(s.fixed_cost for s in history)
     total_holding = sum(s.holding_cost for s in history)
-    avg_sat = (
-        sum(p.satisfaction for p in state.products) / max(len(state.products), 1)
-    )
+    avg_sat = sum(p.satisfaction for p in state.products) / max(len(state.products), 1)
     stockout_products = [p.name for p in state.products if p.stock_count == 0]
-    sales_per_1k_ad = (total_sales / (total_marketing / 1000.0)) if total_marketing > 0 else 0.0
+    ad_share_pct = (total_marketing / total_revenue * 100.0) if total_revenue > 0 else 0.0
 
     best_day = max(history, key=lambda s: s.total_revenue, default=None)
-    riskiest_day = max(history, key=lambda s: s.bankruptcy_risk, default=None)
+    worst_day = min(
+        history,
+        key=lambda s: s.total_revenue - s.burn_rate - s.marketing_cost - s.inventory_cost,
+        default=None,
+    )
 
     best_move_line = (
-        f"Gün {best_day.step} tarihinde {best_day.total_sales_units} adet satış ve "
-        f"{best_day.total_revenue:,.0f} TL ciro elde edilerek simülasyonun en güçlü günü yakalandı."
+        f"Gün {best_day.step + offset}: {best_day.total_sales_units} adet satışla "
+        f"{_fmt_tl(best_day.total_revenue)} ciro elde edildi."
         if best_day
-        else "Günlük satış geçmişi bulunmadığından en iyi gün hesaplanamadı."
+        else "Günlük satış geçmişi bulunmadığından en güçlü gün belirlenemedi."
     )
-    risk_line = (
-        f"Gün {riskiest_day.step} tarihinde iflas riski %{riskiest_day.bankruptcy_risk:.1f} "
-        f"seviyesine çıktı (Kasa: {max(riskiest_day.cash_balance, 0.0):,.0f} TL)."
-        if riskiest_day
-        else "Günlük risk geçmişi sınırlı olduğu için tepe risk günü çıkarılamadı."
+    worst_line = (
+        f"Gün {worst_day.step + offset}: günlük net nakit akışı "
+        f"{_fmt_tl(worst_day.total_revenue - worst_day.burn_rate - worst_day.marketing_cost - worst_day.inventory_cost)} "
+        f"olarak gerçekleşti."
+        if worst_day
+        else "Günlük risk geçmişi sınırlı."
     )
 
-    badges: List[str] = []
-    if not state.bankruptcy and riskiest_day and riskiest_day.bankruptcy_risk >= 75:
-        badges.append('- 🏅 **"Hızlı Toparlanan"**: Yüksek risk seviyesine rağmen simülasyonu iflas etmeden tamamladı.')
-    if not stockout_products:
-        badges.append('- 🏅 **"Demir Stok"**: Simülasyon sonunda hiçbir üründe stok sıfırlanmadı.')
-    if sales_per_1k_ad >= 5:
-        badges.append('- 🏅 **"Reklam Dehası"**: Her 1.000 TL reklam harcamasında güçlü satış dönüşümü sağlandı.')
-    if stockout_products:
-        badges.append(f'- ⚠️ **"Stok Kumarbazı"**: Şu ürünlerde stok tükendi: {", ".join(stockout_products)}.')
-    if total_marketing > 0 and sales_per_1k_ad < 1.5:
-        badges.append('- ⚠️ **"Reklam İsrafçısı"**: Reklam harcaması başına satış verimi düşük kaldı.')
-    if not badges:
-        badges.append('- 🏅 **"Kriz Avcısı"**: Dengeli bir performansla operasyon sürdürüldü.')
+    return f"""*(Yapay zeka servisine ulaşılamadığı için kural tabanlı finansal özet üretildi.)*
 
-    return f"""*(Not: Yapay zeka analiz servisine ulaşılamadığı için bu karne kural tabanlı finansal motorla üretildi.)*
+### Yönetim Profili
+**{profile}** — {total_days} günlük nakit değişimi (%{_fmt_pct(cash_change_pct, 1)}) ve risk seyrine göre belirlendi.
 
-### 🏷️ İş İnsanı Arketipi
-**{archetype}** — {total_days} günlük nakit değişimi ({cash_change_pct:+.1f}%) ve ortalama iflas riski profiline göre belirlendi.
+### Genel Değerlendirme
+İşletme {_fmt_tl(state.total_budget)} başlangıç bütçesiyle başladığı {total_days} günlük dönemi {_fmt_tl(max(state.current_cash, 0.0))} kasayla (%{_fmt_pct(cash_change_pct, 1)}) tamamladı. Toplam {total_sales} adet satıştan {_fmt_tl(total_revenue)} gelir elde edilirken; stok alımına {_fmt_tl(total_inventory)}, reklama {_fmt_tl(total_marketing)}, sabit ve depolama giderlerine {_fmt_tl(total_fixed + total_holding)} harcandı.
 
-### 📊 Genel Değerlendirme
-İşletme {state.total_budget:,.0f} TL başlangıç bütçesiyle başladığı {total_days} günlük dönemi {state.current_cash:,.0f} TL final kasayla ({cash_change_pct:+.1f}%) tamamladı. Toplam {total_sales} adet satıştan {total_revenue:,.0f} TL ciro elde edildi; ortalama müşteri memnuniyeti {avg_sat:.1f}/10 seviyesinde gerçekleşti. Sabit giderler {total_fixed:,.0f} TL, stok tutma maliyeti {total_holding:,.0f} TL ve reklam harcaması {total_marketing:,.0f} TL olarak kayda geçti. {"Dönem iflasla sonuçlandı." if state.bankruptcy else "Şirket likiditesini koruyarak dönemi ayakta tamamladı."}
-
-### ✅ Öne Çıkan Başarılı Nokta
+### Öne Çıkan Doğru Hamleler
 - {best_move_line}
-- Ortalama müşteri memnuniyeti {avg_sat:.1f}/10 seviyesinde tutuldu.
+- Ortalama müşteri memnuniyeti {avg_sat:.1f}/10 seviyesinde korundu.
 
-### ❌ Dikkat Gerektiren Risk Noktası
-- {risk_line}
-- {"Stok tükenen ürünler: " + ", ".join(stockout_products) + "." if stockout_products else "Belirgin bir stok tükenmesi yaşanmadı."}
+### Dikkat Gerektiren Kararlar
+- {worst_line}
+- {"Stok tükenen ürünler: " + ", ".join(stockout_products) + "." if stockout_products else "Dönem sonunda stok tükenmesi yaşanmadı."}
 
-### 📈 Fiyatlandırma & Stok Özeti
-Kasa değişimi {cash_change_pct:+.1f}% olarak gerçekleşti. Sabit + holding maliyetleri toplam {total_fixed + total_holding:,.0f} TL yük oluşturduğu için yüksek marjlı ve hızlı dönen stok dengesi sonraki denemede kârlılığı belirgin artıracaktır.
+### Fiyat, Stok ve Reklam Değerlendirmesi
+Toplam {_fmt_tl(total_marketing)} reklam harcaması toplam cironun %{_fmt_pct(ad_share_pct, 1)}'ini oluşturdu. Satış gelirinin sabit gider ve birim maliyeti karşılamadığı günlerde fiyat indirimi kasayı hızla aşağı çekmektedir.
 
-### 📣 Reklam Verimliliği Analizi
-Toplam {total_marketing:,.0f} TL reklam harcamasına karşılık {total_sales} adet satış üretildi. {f"Her 1.000 TL reklam harcaması ortalama {sales_per_1k_ad:.1f} adet satış getirdi." if total_marketing > 0 else "Dönem boyunca reklam bütçesi kullanılmadı."}
+### Bir Sonraki Deneme İçin Öneriler
+- Satış fiyatını sabit toptan maliyetin üzerinde tutarak birim kâr marjını koruyun.
+- Günlük sabit gideri karşılamayan stok alımlarını talep yüksek günlere yayarak yapın.
+- Kasa başlangıç bütçesinin %30 altına indiğinde reklam ve stok harcamalarını azaltın.
 
-### 🎯 Bir Sonraki {total_days} Gün İçin Stratejik Öneriler
-- Sabit ve stok tutma maliyetlerini ({total_fixed + total_holding:,.0f} TL) karşılayacak minimum günlük ciro hedefi belirleyin.
-- Kritik kasa eşiği ({CRITICAL_CASH_THRESHOLD:,.0f} TL) yaklaşmadan önce reklam ve stok siparişlerini kademeli ayarlayın.
-- Stok sıfırlanan ürünlerde güvenli stok tamponu bulundurun.
-- Kriz günlerinde ani yüksek zam yerine sınırlı fiyat ayarlamalarını test edin.
-- Aynı senaryoyu farklı fiyat/reklam dengesiyle tekrar oynayıp sonuçları kıyaslayın.
-
-### 🏅 Rozetler
-{chr(10).join(badges)}
-
-### 📊 Final Notu
-**{grade}** — {total_days} gün sonunda kasa değişimi {cash_change_pct:+.1f}% {"(iflas gerçekleşti)" if state.bankruptcy else "(likidite korundu)"}."""
+### Final Notu
+**{grade}** — {total_days} gün sonunda nakit değişimi %{_fmt_pct(cash_change_pct, 1)} {"(iflas gerçekleşti)." if state.bankruptcy else "(likidite korundu)."}"""
 
 
 def generate_ai_scorecard_with_meta(
@@ -558,18 +560,14 @@ def generate_ai_scorecard_with_meta(
     history_df: Any = None,
     llm_enabled: bool = True,
 ) -> Dict[str, Any]:
-    """
-    FastAPI ve Android için yapılandırılmış oyun sonu karnesi döndürür.
-    Asla hata fırlatmaz; LLM erişilemezse kural tabanlı fallback üretir.
-    """
     _, total_days = _history_to_text(history_df, state)
-    rule_grade, archetype, cash_change_pct = _compute_rule_based_grade(state)
+    rule_grade, profile, cash_change_pct = _compute_rule_based_grade(state)
 
     if not llm_enabled:
         return {
             "report_markdown": _build_fallback_scorecard(state, history_df),
             "grade": rule_grade,
-            "archetype": archetype,
+            "archetype": profile,
             "cash_change_pct": cash_change_pct,
             "bankrupt": bool(state.bankruptcy),
             "total_days": total_days,
@@ -580,21 +578,20 @@ def generate_ai_scorecard_with_meta(
     prompt = _build_scorecard_prompt(state, history_df)
     content, error_reason = _call_groq_text(
         system_prompt=(
-            "Sen 15 yıllık B2B ve finans deneyimine sahip, şirketlerin yönetim kararlarını "
-            "değerlendiren üst düzey bir CFO ve strateji danışmanısın. Raporlarını analitik, "
-            "tarafsız ama samimi bir Türkçe ile sunarsın."
+            "Sen 15 yıllık e-ticaret ve finans deneyimine sahip bir mali danışmansın. "
+            "Emojisiz, lakapsız, sayısal verilere sadık ve sade Türkçe rapor yazarsın."
         ),
         user_prompt=prompt,
         max_tokens=LLM_SCORECARD_MAX_TOKENS,
         timeout_seconds=LLM_SCORECARD_TIMEOUT_SECONDS,
-        temperature=0.7,
+        temperature=0.5,
     )
 
     if content:
         return {
             "report_markdown": content,
             "grade": _extract_grade(content, rule_grade),
-            "archetype": archetype,
+            "archetype": profile,
             "cash_change_pct": cash_change_pct,
             "bankrupt": bool(state.bankruptcy),
             "total_days": total_days,
@@ -605,7 +602,7 @@ def generate_ai_scorecard_with_meta(
     return {
         "report_markdown": _build_fallback_scorecard(state, history_df),
         "grade": rule_grade,
-        "archetype": archetype,
+        "archetype": profile,
         "cash_change_pct": cash_change_pct,
         "bankrupt": bool(state.bankruptcy),
         "total_days": total_days,
@@ -619,24 +616,18 @@ def generate_ai_scorecard(
     history_df: Any = None,
     llm_enabled: bool = True,
 ) -> str:
-    """
-    Geriye dönük uyumlu karne fonksiyonu (doğrudan Markdown string döndürür).
-    """
     result = generate_ai_scorecard_with_meta(state, history_df, llm_enabled=llm_enabled)
     return result["report_markdown"]
 
 
 # ---------------------------------------------------------------------------
-# RUN — Her Tur Ana Fonksiyonu
+# RUN
 # ---------------------------------------------------------------------------
 
 def run_with_meta(
     state: SimulationState,
     llm_enabled: bool = True,
 ) -> Tuple[SimulationState, Dict[str, Any]]:
-    """
-    Finansal ajanı çalıştırır; güncellenmiş state ve FastAPI metadata'sını döndürür.
-    """
     total_burn, fixed_cost, holding_cost, marketing_cost = calculate_burn_rate(state)
     risk_score, risk_label = assess_bankruptcy_risk(state, total_burn)
     warnings = _build_warnings(state, total_burn, risk_score)
@@ -644,6 +635,7 @@ def run_with_meta(
     operational_burn = round(fixed_cost + holding_cost, 2)
     new_cash = round(state.current_cash - operational_burn, 2)
     new_costs = round(state.cumulative_costs + operational_burn, 2)
+    played_day = state.step + 1
 
     product_summary = [
         {
@@ -656,7 +648,7 @@ def run_with_meta(
     ]
 
     snapshot = FinancialSnapshot(
-        step=state.step,
+        step=played_day,
         burn_rate=operational_burn,
         holding_cost=holding_cost,
         fixed_cost=fixed_cost,
@@ -680,23 +672,22 @@ def run_with_meta(
     )
     snapshot = snapshot.model_copy(update={"recommendation": commentary})
 
+    # is_game_over kontrolü step_forward() içinde yapılır; böylece iflasta gün sayacı da artar.
     updates = {
         "current_cash": max(new_cash, 0.0),
         "cumulative_costs": new_costs,
         "bankruptcy": state.bankruptcy or new_cash <= 0,
-        "is_game_over": state.is_game_over or new_cash <= 0,
         "financial_history": state.financial_history + [snapshot],
         "turn_marketing_cost": 0.0,
         "turn_inventory_cost": 0.0,
     }
     new_state = state.model_copy(update=updates)
     new_state.log_event(
-        f"📊 Finansal Rapor: {snapshot.risk_level} Risk | "
-        f"Operasyonel Burn: {operational_burn:,.0f} TL "
-        f"(Sabit: {fixed_cost:,.0f} + Holding: {holding_cost:,.0f}) | "
-        f"Reklam: {marketing_cost:,.0f} TL (önceki adımda düşüldü) | "
-        f"Kasa: {max(new_cash, 0.0):,.0f} TL | "
-        f"İflas Riski: %{risk_score:.0f} | Motor: {engine}"
+        f"Gün {played_day} finans özeti: Gelir {_fmt_tl(snapshot.total_revenue)} | "
+        f"Sabit+Depo {_fmt_tl(operational_burn)} | "
+        f"Stok {_fmt_tl(snapshot.inventory_cost)} | "
+        f"Reklam {_fmt_tl(marketing_cost)} | "
+        f"Kasa {_fmt_tl(max(new_cash, 0.0))} ({snapshot.risk_level} risk)"
     )
 
     meta = {
@@ -709,16 +700,11 @@ def run_with_meta(
 
 
 def run(state: SimulationState, llm_enabled: bool = True) -> SimulationState:
-    """
-    Finansal ajanı çalıştırır ve YALNIZCA güncellenmiş SimulationState döndürür
-    (tuple-wrapping hatalarını önlemek için).
-    """
     new_state, _ = run_with_meta(state, llm_enabled=llm_enabled)
     return new_state
 
 
 def get_snapshot(state: SimulationState) -> FinancialSnapshot:
-    """Anlık finansal snapshot üretir."""
     total_burn, fixed_cost, holding_cost, marketing_cost = calculate_burn_rate(state)
     risk_score, risk_label = assess_bankruptcy_risk(state, total_burn)
     warnings = _build_warnings(state, total_burn, risk_score)
@@ -753,34 +739,16 @@ def get_snapshot(state: SimulationState) -> FinancialSnapshot:
     )
 
 
-# ---------------------------------------------------------------------------
-# Terminal Testi
-# ---------------------------------------------------------------------------
-
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s | %(message)s")
-
     if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-
-    try:
-        from dotenv import load_dotenv
-        load_dotenv()
-    except ImportError:
-        pass
-
     from core.game_state import init_state
 
-    print("\n>>> Financial Agent Terminal Testi Başlatılıyor...\n")
-    test_state = init_state()
-    test_state, meta = run_with_meta(test_state, llm_enabled=True)
-    snap = meta["snapshot"]
-
-    print(f"Motor          : {meta['engine']} ({meta['fallback_reason']})")
-    print(f"Risk           : {snap.risk_level} (%{snap.bankruptcy_risk})")
-    print(f"Kasa           : {test_state.current_cash:,.2f} TL")
-    print(f"Tur Yorumu     : {meta['commentary']}")
-
-    scorecard = generate_ai_scorecard_with_meta(test_state, llm_enabled=True)
-    print(f"Karne Motoru   : {scorecard['engine']} | Not: {scorecard['grade']}")
-    print("\n[OK] FinancialAgent testi tamamlandı.\n")
+    for bud in (10_000.0, 100_000.0):
+        st = init_state(
+            starting_budget=bud,
+            products=[{"name": "Oda Kokusu Difüzörü", "price": 400.0, "stock_count": 10, "cost_ratio": 0.62}],
+        )
+        st = st.model_copy(update={"reference_prices": {"Oda Kokusu Difüzörü": 400.0}})
+        _, meta = run_with_meta(st, llm_enabled=False)
+        print(f"Bütçe: {_fmt_tl(bud)} | Sabit Gider: {_fmt_tl(meta['snapshot'].fixed_cost)} | Adım: {meta['snapshot'].step}")
