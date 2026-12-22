@@ -1,11 +1,13 @@
 import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
+import { useEffect } from 'react';
 import { useColorScheme } from 'react-native';
 
 import { AnimatedSplashOverlay } from '@/components/animated-icon';
 import AppTabs from '@/components/app-tabs';
 import { Colors } from '@/constants/theme';
 import { SimulationProvider } from '@/context/simulation-context';
+import { warmUpServer } from '@/services/api';
 
 SplashScreen.preventAutoHideAsync();
 
@@ -35,6 +37,12 @@ const darkNavTheme = {
 
 export default function TabLayout() {
   const colorScheme = useColorScheme();
+
+  // Uygulama açılır açılmaz uyuyan Render sunucusunu arka planda uyandır
+  useEffect(() => {
+    warmUpServer();
+  }, []);
+
   return (
     <ThemeProvider value={colorScheme === 'dark' ? darkNavTheme : lightNavTheme}>
       <SimulationProvider>

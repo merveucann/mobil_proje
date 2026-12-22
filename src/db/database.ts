@@ -1,10 +1,10 @@
 import * as SQLite from 'expo-sqlite';
 
 import type {
-    ReportResponse,
-    SavedSimulation,
-    SavedSimulationStatus,
-    SimulationState,
+  ReportResponse,
+  SavedSimulation,
+  SavedSimulationStatus,
+  SimulationState,
 } from '@/types/simulation';
 
 interface SimulationRow {
@@ -74,6 +74,23 @@ function resolveStatus(state: SimulationState): SavedSimulationStatus {
   return 'DEVAM';
 }
 
+function parseStateJson(raw: string, id: number): SimulationState {
+  try {
+    return JSON.parse(raw) as SimulationState;
+  } catch {
+    throw new Error(`Bozuk state_json (id=${id})`);
+  }
+}
+
+function parseReportJson(raw: string | null): ReportResponse | null {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as ReportResponse;
+  } catch {
+    return null;
+  }
+}
+
 function mapRow(row: SimulationRow): SavedSimulation {
   return {
     id: row.id,
@@ -88,8 +105,8 @@ function mapRow(row: SimulationRow): SavedSimulation {
     net_profit: row.net_profit,
     final_score: row.final_score,
     grade: row.grade,
-    state: JSON.parse(row.state_json) as SimulationState,
-    report: row.report_json ? (JSON.parse(row.report_json) as ReportResponse) : null,
+    state: parseStateJson(row.state_json, row.id),
+    report: parseReportJson(row.report_json),
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
@@ -131,13 +148,21 @@ export async function createSimulation(params: {
   return result.lastInsertRowId;
 }
 
-// READ (List) — Tüm kayıtları en son güncellenene göre listeler
+// READ (List) — Tüm kayıtları en son güncellenene göre listeler; bozuk tekil kayıt listeyi düşürmez
 export async function listSimulations(): Promise<SavedSimulation[]> {
   const db = await getDb();
   const rows = await db.getAllAsync<SimulationRow>(
     'SELECT * FROM simulations ORDER BY updated_at DESC',
   );
-  return rows.map(mapRow);
+  const items: SavedSimulation[] = [];
+  for (const row of rows) {
+    try {
+      items.push(mapRow(row));
+    } catch {
+      // Bozuk tekil satırı atla
+    }
+  }
+  return items;
 }
 
 // READ (Single) — Tekil simülasyon kaydını getirir
@@ -147,7 +172,12 @@ export async function getSimulationById(id: number): Promise<SavedSimulation | n
     'SELECT * FROM simulations WHERE id = ?',
     [id],
   );
-  return row ? mapRow(row) : null;
+  if (!row) return null;
+  try {
+    return mapRow(row);
+  } catch {
+    return null;
+  }
 }
 
 // UPDATE (Meta) — Başlık ve kullanıcı notunu günceller
